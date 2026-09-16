@@ -2,7 +2,7 @@
 网络架构流程.pdf
 TF-GAM Task-Completion-Driven Adaptive Modeling for Robust Cross-Subject Fatigue Detection.pdf
 print_jsonl.py
-do-thing.md
+
 result
 ablation_line_only.pdf
 ablation_study.pdf
@@ -19,3 +19,5 @@ outputs
 paper
 linear_probe
 scripts/linear_probe_identity.py
+
+*.docx

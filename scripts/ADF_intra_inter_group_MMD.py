@@ -686,4 +686,55 @@ if __name__ == "__main__":
     Gaze paired t-test: t=9.559, p=1.0822e-08  ***
     Gaze Wilcoxon:      p=1.9073e-06
 
+
+2026.08.28 切片CLIP结果 After_calibrate
+
+======================================================================
+  Summary Statistics
+======================================================================
+
+  EASY / Alert (n=20 subjects):
+    ADF  — Intra: 0.2004 ± 0.1083  Inter: 0.4011 ± 0.1694  Sep: 2.57x
+    Gaze — Intra: 0.6363 ± 0.1415  Inter: 0.6178 ± 0.1407  Sep: 0.98x
+
+  EASY / Fatigue (n=20 subjects):
+    ADF  — Intra: 0.3358 ± 0.1711  Inter: 0.4891 ± 0.1941  Sep: 1.81x
+    Gaze — Intra: 0.6370 ± 0.1605  Inter: 0.6157 ± 0.1635  Sep: 0.97x
+
+  HARD / Alert (n=20 subjects):
+    ADF  — Intra: 0.2078 ± 0.1015  Inter: 0.3712 ± 0.1570  Sep: 2.16x
+    Gaze — Intra: 0.6283 ± 0.1433  Inter: 0.7038 ± 0.1599  Sep: 1.12x
+
+  HARD / Fatigue (n=20 subjects):
+    ADF  — Intra: 0.3294 ± 0.1648  Inter: 0.4583 ± 0.2093  Sep: 1.75x
+    Gaze — Intra: 0.6357 ± 0.1575  Inter: 0.5281 ± 0.1119  Sep: 0.84x
+
+======================================================================
+  Paired Statistical Tests (Intra vs Inter MMD)
+======================================================================
+
+  EASY / Alert:
+    ADF  paired t-test: t=-4.585, p=2.0236e-04  ***
+    ADF  Wilcoxon:      p=4.8256e-04
+    Gaze paired t-test: t=0.961, p=3.4846e-01  ns
+    Gaze Wilcoxon:      p=3.1179e-01
+
+  EASY / Fatigue:
+    ADF  paired t-test: t=-2.798, p=1.1466e-02  *
+    ADF  Wilcoxon:      p=2.3951e-02
+    Gaze paired t-test: t=1.147, p=2.6580e-01  ns
+    Gaze Wilcoxon:      p=2.1617e-01
+
+  HARD / Alert:
+    ADF  paired t-test: t=-3.878, p=1.0123e-03  **
+    ADF  Wilcoxon:      p=1.6899e-03
+    Gaze paired t-test: t=-12.897, p=7.5973e-11  ***
+    Gaze Wilcoxon:      p=1.9073e-06
+
+  HARD / Fatigue:
+    ADF  paired t-test: t=-2.740, p=1.3002e-02  *
+    ADF  Wilcoxon:      p=1.0689e-02
+    Gaze paired t-test: t=9.538, p=1.1216e-08  ***
+    Gaze Wilcoxon:      p=1.9073e-06
+
 """

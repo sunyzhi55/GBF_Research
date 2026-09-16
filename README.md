@@ -48,6 +48,39 @@ ADFNet/
 └── requirements.txt
 ```
 
+## Nature 子刊核心实验（plan v3：Δθ 框架 + 三重判据，20260831 终审版）
+
+为期刊转投新增的统计分析流水线（不重训模型、不新增采集）。**分析单元：逐 256 帧滑动窗口的 Gamma 参数（W=256, S=128）+ Δ 框架**（Δθ = 窗口 θ̂ − 该被试 Alert 窗口 θ 中位数）。
+
+**五项核心实验**：
+1. 窗口参数表提取（k̂/θ̂/σ/IQR + KS 拟合优度，两种数据格式）
+2. **H1+H2**：Δθ 框架——θ 系统性上升（配对 Wilcoxon）+ 方向一致率 ≥18/20，森林图（95% bootstrap CI）
+3. 面部特征 Δ 阴性对照（方向随机 + 椭圆重叠，支持 `--fc-subjects` 分步执行）
+4. **DANN 对抗解耦（H3）**：条件 A 无对抗 / B 有对抗(GRL) / C Δ特征上限，ID-Acc 线性探针 + State-Acc + t-SNE
+5. LOSO 跨个体迁移：窗口级线性 SVM，Δ 特征 vs 绝对特征 vs 面部 Δ
+
+**补充验证**：FFT 行为指纹（d_min 距正常模式库距离，**K∈[2,8] 敏感性内置**、留一被试库稳健）+ 频段功率选择性（LF/MF/HF 双向计数，"低频锚定受损"机制证据）；GAIPAT 动态任务边界（可选）。
+
+```bash
+python scripts/extract_gamma_params.py --data-root <JSONL数据目录> \
+    --output-dir outputs/core_experiment/extraction          # 实验一（JSONL 格式）
+python scripts/extract_gamma_params_txt.py --data-root <all_errors.txt目录> \
+    --output-dir outputs/core_experiment_txt/extraction      # 实验一（TXT 格式）
+python scripts/verify_h1_h2_core.py \
+    --results-dir outputs/core_experiment/extraction \
+    --output-dir outputs/core_experiment                     # 实验二+三+五 + 自动报告
+python scripts/train_dann_decoupling.py \
+    --results-dir outputs/core_experiment/extraction \
+    --output-dir outputs/core_experiment/dann                # 实验四
+python scripts/fft_fingerprint_analysis.py \
+    --results-dir outputs/core_experiment/extraction \
+    --output-dir outputs/core_experiment/fft                 # 实验六
+```
+
+**统计库 `src/analysis/`**：`delta_framework.py`（Δ 框架核心）、`fft_features.py`（FFT 纯函数）、`gamma_window.py`（窗口拟合）、`stats_tests.py`（统计检验）、`figures.py`（Nature 风格绘图）、`txt_adapter.py`（TXT 适配）、`nature_style.py`。
+
+**当前状态与结果快照、待办清单**：见 **`核心实验_运行说明.md`**（§0 归档快照、§7 待办）——真实数据运行显示 σ/IQR（无模型宽度，20/20、d_z 2.7~3.0）为最强证据，θ 方向一致 19/20（hard/all），LOSO Δ 特征 86~90%，FFT d_min 20/20（d_z=2.42，K 无关）；DANN 因 4 维输入身份信息先天不足待特征扩充。
+
 ## 模型架构
 
 ```
