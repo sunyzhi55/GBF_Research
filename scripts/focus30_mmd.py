@@ -1,0 +1,326 @@
+#!/usr/bin/env python
+"""MMD metric-comparison experiment for the GBF operator (merged).
+
+Distributional complement to the geometric compactness analysis
+(``focus30_compactness.py``). Merges the three legacy ``*_MMD.py`` scripts into
+the operator framework and reports, per subject and per feature representation:
+
+  * intra-group MMD  (subject vs SAME-state leave-one-out group) -> cross-subject
+    invariance within a state = **compactness** (low is good);
+  * inter-group MMD  (subject vs OPPOSITE-state pooled group)    -> **state
+    separability = discriminability** (high is good);
+  * separability ratio = inter / intra (>1 => the representation puts a subject
+    nearer its own state's group than the opposite state);
+  * paired intra-vs-inter test (Wilcoxon / paired t) per state.
+
+Representations compared (the "MMD 指标对比"):
+  FROM THE OPERATOR FEATURE TABLE (per-window):
+    gbf_core      [sigma, iqr]              PRIMARY — commensurate empirical pair
+    gbf_time      [sigma, iqr, theta, k]    full time-domain (sensitivity)
+    d_alert_abs / d_alert_norm / norm_spectral / all
+  FROM THE RAW JSONL (per-window, via analysis.focus_raw):
+    deviation     [mean, std] of the gaze-target DEVIATION DISTANCE — GBF's own
+                  source signal (faithful to the original ADF_intra_inter MMD)
+    facial        [mean, std] of facial_landmark_35 — the NON-GAZE negative
+                  control (expected sep ~= 1: not state-separable)
+
+By default the GBF representation is ``[sigma, iqr]``: both are computed directly
+from the window samples (same estimator family), unlike the Gamma-MLE
+``theta``/``k`` — see README_GBF.md §4.
+
+Input  : --features        operator_features_n19.csv    (focus30_operator_build.py)
+         --gaipat-features gaipat_operator_features.csv (focus30_cross_dataset.py)
+         --data-root       FatigueGuard JSONL (for deviation + facial reps; optional)
+         --gaipat-root     GAIPAT JSONL       (for GAIPAT deviation rep; optional)
+Outputs: mmd_per_subject.csv, mmd_summary.csv, mmd_summary.json,
+         mmd_separability_bars.{png,pdf}
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+_project_root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_project_root))
+sys.path.insert(0, str(_project_root / "src"))
+
+from analysis import focus_mmd as fm  # noqa: E402
+from analysis import focus_operator as fo  # noqa: E402
+
+# representation name -> operator-table feature columns
+REPRESENTATIONS: dict[str, list[str]] = {
+    "gbf_core": ["sigma", "iqr"],                 # PRIMARY: commensurate empirical pair
+    "gbf_time": ["sigma", "iqr", "theta", "k"],   # full time-domain (sensitivity)
+    "d_alert_abs": ["d_alert_abs"],
+    "d_alert_norm": ["d_alert_norm"],
+    "norm_spectral": ["LF_frac", "MF_frac"],      # excluded normalised spectral shape
+}
+RAW_REPS = ("deviation", "facial")               # computed from raw JSONL
+REP_ORDER = ["deviation", "gbf_core", "gbf_time", "d_alert_abs", "d_alert_norm",
+             "norm_spectral", "facial", "all"]
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="GBF MMD metric-comparison experiment")
+    p.add_argument("--features", type=str,
+                   default="outputs/focus30_n19/operator/operator_features_n19.csv")
+    p.add_argument("--gaipat-features", type=str,
+                   default="outputs/focus30_n19/cross_dataset/gaipat_operator_features.csv")
+    p.add_argument("--data-root", type=str, default=None,
+                   help="FatigueGuard JSONL root (enables deviation + facial reps)")
+    p.add_argument("--gaipat-root", type=str, default=None,
+                   help="GAIPAT JSONL root (enables GAIPAT deviation rep)")
+    p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/mmd")
+    p.add_argument("--modes", type=str, nargs="*", default=["all", "easy", "hard"])
+    p.add_argument("--representations", type=str, nargs="*",
+                   default=list(REPRESENTATIONS) + ["all"] + list(RAW_REPS))
+    p.add_argument("--window-size", type=int, default=256)
+    p.add_argument("--stride", type=int, default=128)
+    p.add_argument("--gaipat-window-size", type=int, default=128)
+    p.add_argument("--gaipat-stride", type=int, default=64)
+    p.add_argument("--local-mean-size", type=int, default=16)
+    p.add_argument("--landmark-dim", type=int, default=70)
+    p.add_argument("--per-sample-norm", action="store_true",
+                   help="min-max normalise each sequence's deviation (default OFF: absolute spread)")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--no-plot", action="store_true")
+    return p.parse_args()
+
+
+def standardize(X: np.ndarray) -> np.ndarray:
+    mu = X.mean(axis=0)
+    sd = X.std(axis=0)
+    sd = np.where(sd < 1e-12, 1.0, sd)
+    return (X - mu) / sd
+
+
+def resolve_cols(sub: pd.DataFrame, rep: str) -> list[str]:
+    if rep == "all":
+        cols = fo.feature_columns(sub, ["time", "freq_abs", "freq_frac", "d_alert"])
+    else:
+        cols = REPRESENTATIONS.get(rep, [])
+    return [c for c in cols if c in sub.columns]
+
+
+def mmd_for_matrix(X, y, subjects, rep, dataset, mode, features_str, seed):
+    """Standardise X and run the per-subject intra/inter MMD; return (rows, summary_rows)."""
+    X = np.asarray(X, dtype=np.float64)
+    keep = np.isfinite(X).all(axis=1)
+    X, y, subjects = X[keep], np.asarray(y)[keep], np.asarray(subjects)[keep]
+    if X.shape[0] < 10 or len(set(y.tolist())) < 2 or len(set(subjects.tolist())) < 3:
+        return [], []
+    X = standardize(X)
+    sigma = fm.median_bandwidth(X, seed=seed)
+    rows = fm.per_subject_mmd(X, y, subjects, sigma=sigma, seed=seed)
+    if not rows:
+        return [], []
+    for r in rows:
+        r.update({"dataset": dataset, "mode": mode, "representation": rep,
+                  "n_features": int(X.shape[1]), "features": features_str, "bandwidth": sigma})
+    summ = fm.summarize_mmd(rows)
+    summ_rows = []
+    for c, rec in summ.items():
+        rec.update({"dataset": dataset, "mode": mode, "representation": rep,
+                    "state": int(c), "state_name": "low_focus" if int(c) == 1 else "high_focus",
+                    "n_features": int(X.shape[1]), "features": features_str})
+        summ_rows.append(rec)
+    lo = summ.get(1, {})
+    print(f"  [{dataset:>11s} | {mode:>4s} | {rep:>13s}] "
+          f"sep={lo.get('sep_mean', float('nan')):.3f} "
+          f"intra={lo.get('intra_mean', float('nan')):.4f} "
+          f"inter={lo.get('inter_mean', float('nan')):.4f} "
+          f"inter>intra={lo.get('inter_gt_intra_frac', float('nan'))*100:.0f}% "
+          f"wilcoxon_p={lo.get('wilcoxon_p', float('nan')):.2e}")
+    return rows, summ_rows
+
+
+def run_operator_reps(feat, dataset, modes, reps, seed):
+    rows_all, summ_all = [], []
+    for mode in modes:
+        sub = feat if mode in ("all", "both") else feat[feat.task_type == mode]
+        if sub.empty:
+            continue
+        for rep in reps:
+            if rep in RAW_REPS:
+                continue
+            cols = resolve_cols(sub, rep)
+            if not cols:
+                continue
+            d = sub.dropna(subset=cols)
+            if len(d) < 10 or d["state"].nunique() < 2 or d["subject_id"].nunique() < 3:
+                continue
+            X = d[cols].to_numpy(float)
+            y = (d["state"] == fo.FATIGUE).to_numpy(int)
+            s = d["subject_id"].to_numpy()
+            r, sm = mmd_for_matrix(X, y, s, rep, dataset, mode, ",".join(cols), seed)
+            rows_all += r; summ_all += sm
+    return rows_all, summ_all
+
+
+def run_raw_reps(meta, dev, face, dataset, modes, reps, seed):
+    """deviation (+ facial) reps from a raw per-window table (focus_raw)."""
+    rows_all, summ_all = [], []
+    if meta is None or meta.empty:
+        return rows_all, summ_all
+    y_full = (meta["state"] == fo.FATIGUE).to_numpy(int)
+    s_full = meta["subject_id"].to_numpy()
+    for mode in modes:
+        mask = np.ones(len(meta), bool) if mode in ("all", "both") else (meta["task_type"] == mode).to_numpy()
+        if mask.sum() < 10:
+            continue
+        if "deviation" in reps and dev is not None and dev.shape[0] == len(meta):
+            r, sm = mmd_for_matrix(dev[mask], y_full[mask], s_full[mask],
+                                   "deviation", dataset, mode, "deviation_mean,deviation_std", seed)
+            rows_all += r; summ_all += sm
+        if "facial" in reps and face is not None and face.shape[0] == len(meta):
+            r, sm = mmd_for_matrix(face[mask], y_full[mask], s_full[mask],
+                                   "facial", dataset, mode, f"facial_landmark_mean_std[{face.shape[1]}d]", seed)
+            rows_all += r; summ_all += sm
+    return rows_all, summ_all
+
+
+def plot_separability(summ_df: pd.DataFrame, out: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    try:
+        from analysis.nature_style import ALERT_COLOR, FATIGUE_COLOR, set_nature_rc
+        set_nature_rc()
+        colors = [ALERT_COLOR, FATIGUE_COLOR]
+    except Exception:
+        colors = ["#4C72B0", "#C44E52"]
+
+    datasets = [d for d in ["FatigueGuard", "GAIPAT"] if d in set(summ_df["dataset"])]
+    fig, axes = plt.subplots(1, len(datasets), figsize=(4.6 * len(datasets), 3.6), squeeze=False)
+    for ax, ds in zip(axes[0], datasets):
+        d = summ_df[(summ_df["dataset"] == ds) & (summ_df["mode"] == "all") & (summ_df["state"] == 1)]
+        order = [r for r in REP_ORDER if r in set(d["representation"])]
+        d = d.set_index("representation").reindex(order)
+        x = np.arange(len(d))
+        bar_colors = [colors[0] if rep in ("facial",) else colors[1] for rep in d.index]
+        ax.bar(x, d["sep_mean"].to_numpy(float), yerr=d["sep_std"].to_numpy(float),
+               width=0.62, color=bar_colors, alpha=0.85, capsize=3)
+        ax.axhline(1.0, color="0.35", lw=0.9, ls="--")
+        ax.text(len(d) - 0.4, 1.03, "sep = 1", ha="right", fontsize=6, color="0.3")
+        ax.set_xticks(x)
+        ax.set_xticklabels(list(d.index), rotation=30, ha="right", fontsize=7)
+        ax.set_ylabel("Separability ratio (inter / intra MMD)")
+        ax.set_title(f"{ds} — MMD separability (all, low-focus)\nblue = negative control")
+    fig.tight_layout()
+    fig.savefig(out / "mmd_separability_bars.png", dpi=200)
+    fig.savefig(out / "mmd_separability_bars.pdf")
+    plt.close(fig)
+
+
+def main() -> None:
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    args = parse_args()
+    out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    summ: list[dict] = []
+
+    # ---- FatigueGuard: operator-table reps ----
+    fpath = Path(args.features)
+    if fpath.exists():
+        fg = pd.read_csv(fpath, dtype={"subject_id": str})
+        print(f"FatigueGuard operator: {len(fg)} windows | {fg.subject_id.nunique()} subjects | {fpath.name}")
+        r, s = run_operator_reps(fg, "FatigueGuard", args.modes, args.representations, args.seed)
+        rows += r; summ += s
+    else:
+        print(f"FatigueGuard operator: (skipped, {fpath} not found)")
+
+    # ---- FatigueGuard: raw deviation + facial reps ----
+    if args.data_root:
+        from analysis import focus_raw as fr
+        root = Path(args.data_root)
+        if root.exists():
+            print(f"FatigueGuard raw JSONL: {root} (deviation + facial)")
+            meta, dev, face = fr.fg_raw_window_table(
+                root, args.window_size, args.stride, args.local_mean_size,
+                args.per_sample_norm, args.landmark_dim)
+            print(f"  raw windows: {len(meta)} | deviation {dev.shape} | "
+                  f"facial {'none' if face is None else face.shape}")
+            r, s = run_raw_reps(meta, dev, face, "FatigueGuard", args.modes, args.representations, args.seed)
+            rows += r; summ += s
+        else:
+            print(f"FatigueGuard raw JSONL: (skipped, {root} not found)")
+
+    # ---- GAIPAT: operator-table reps ----
+    gpath = Path(args.gaipat_features)
+    if gpath.exists():
+        gp = pd.read_csv(gpath, dtype={"subject_id": str})
+        print(f"GAIPAT operator      : {len(gp)} windows | {gp.subject_id.nunique()} subjects | {gpath.name}")
+        r, s = run_operator_reps(gp, "GAIPAT", ["all"], args.representations, args.seed)
+        rows += r; summ += s
+    else:
+        print(f"GAIPAT operator      : (skipped, {gpath} not found)")
+
+    # ---- GAIPAT: raw deviation rep (no facial channel in GAIPAT) ----
+    if args.gaipat_root:
+        from analysis import focus_raw as fr
+        groot = Path(args.gaipat_root)
+        if groot.exists():
+            print(f"GAIPAT raw JSONL     : {groot} (deviation)")
+            gmeta, gdev = fr.gaipat_raw_window_table(
+                groot, args.gaipat_window_size, args.gaipat_stride, args.per_sample_norm)
+            print(f"  raw windows: {len(gmeta)} | deviation {gdev.shape}")
+            r, s = run_raw_reps(gmeta, gdev, None, "GAIPAT", ["all"], args.representations, args.seed)
+            rows += r; summ += s
+        else:
+            print(f"GAIPAT raw JSONL     : (skipped, {groot} not found)")
+
+    if not rows:
+        raise SystemExit("no MMD rows computed (need --features and/or --data-root/--gaipat-root)")
+
+    per_df = pd.DataFrame(rows)
+    per_df.to_csv(out / "mmd_per_subject.csv", index=False, float_format="%.6g")
+    summ_df = pd.DataFrame(summ)
+    keep = ["dataset", "mode", "representation", "state", "state_name", "n_subjects",
+            "n_features", "intra_mean", "intra_std", "inter_mean", "inter_std",
+            "sep_mean", "sep_std", "inter_gt_intra_frac", "wilcoxon_p", "ttest_t", "ttest_p", "features"]
+    summ_df[[c for c in keep if c in summ_df.columns]].to_csv(
+        out / "mmd_summary.csv", index=False, float_format="%.6g")
+
+    headline: dict[str, dict] = {}
+    for ds in ("FatigueGuard", "GAIPAT"):
+        d = summ_df[(summ_df["dataset"] == ds) & (summ_df["mode"] == "all") & (summ_df["state"] == 1)]
+        if d.empty:
+            continue
+        headline[ds] = {
+            r["representation"]: {
+                "sep_mean": float(r["sep_mean"]), "intra_mean": float(r["intra_mean"]),
+                "inter_mean": float(r["inter_mean"]),
+                "inter_gt_intra_frac": float(r["inter_gt_intra_frac"]),
+                "wilcoxon_p": float(r.get("wilcoxon_p", np.nan)),
+            } for _, r in d.iterrows()
+        }
+    summary = {
+        "config": vars(args),
+        "headline_all_mode_low_focus": headline,
+        "note": ("intra-group MMD 低 = 跨对象同态不变（紧致性）；inter-group MMD 高 = 状态可分（可区分性）；"
+                 "separability=inter/intra>1 表示表征把被试拉近本状态组、推离对状态组。"
+                 "deviation = 偏差距离本身（GBF 源信号，逐窗 [mean,std]）；facial = 非注视阴性对照"
+                 "（facial_landmark_35，预期 sep≈1、不显著）。GBF 默认表征 [sigma,iqr] 为同族经验统计量"
+                 "（避免与 Gamma-MLE 的 theta/k 混用）。"),
+    }
+    (out / "mmd_summary.json").write_text(
+        json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
+
+    if not args.no_plot:
+        try:
+            plot_separability(summ_df, out)
+        except Exception as e:
+            print(f"  [skip] plot: {e}")
+
+    print(f"\nOutputs written to: {out.resolve()}")
+
+
+if __name__ == "__main__":
+    main()

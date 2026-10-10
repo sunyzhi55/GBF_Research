@@ -1,11 +1,7 @@
-"""ADFNet: Task-completion-driven adaptive fatigue modeling."""
+"""GBF (Gaze Behavior Fingerprint) research codebase.
 
-__all__ = ["ADFNet"]
-
-
-def __getattr__(name: str):
-    if name == "ADFNet":
-        from models.adfnet import ADFNet
-
-        return ADFNet
-    raise AttributeError(name)
+Active packages: ``analysis`` (cross-subject focus operator + statistics) and
+``data`` (sequence I/O + feature computation). The former deep-learning track
+(ADFNet / Mamba / DANN / GRL) is archived under ``legacy/`` and is not
+import-wired here.
+"""

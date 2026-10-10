@@ -50,7 +50,7 @@ from data.io import discover_sequences, iter_jsonl  # noqa: E402
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Experiment 1: per-window Gamma parameter extraction")
-    p.add_argument("--data-root", type=str, default="/root/autodl-tmp/shenxy/XDU/Dataset/clip_20260826_after_calibrate", help="FatigueGuard data directory (.jsonl files)")
+    p.add_argument("--data-root", type=str, default="/root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate", help="FatigueGuard data directory (.jsonl files)")
     p.add_argument("--output-dir", type=str, default="outputs/core_experiment/extraction")
     p.add_argument("--window-size", type=int, default=256)
     p.add_argument("--stride", type=int, default=128)

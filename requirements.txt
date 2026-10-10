@@ -1,9 +1,16 @@
-torch>=2.1.0
-mamba-ssm>=2.2.0
+# ── GBF (Gaze Behavior Fingerprint) active pipeline ──────────────────────
+# Everything under scripts/, src/analysis/, src/data/ needs only these.
 numpy>=1.24.0
 scipy>=1.10.0
 scikit-learn>=1.3.0
 pandas>=2.0.0
+matplotlib>=3.7.0
 pyyaml>=6.0.0
 tqdm>=4.65.0
 pytest>=7.0.0
+statsmodels>=0.14.0  # optional: mixed models (focus30 falls back to a within-subject estimator if absent)
+
+# ── legacy/ deep-learning track (ARCHIVED, not part of the GBF pipeline) ──
+# Only needed to re-run code under legacy/ (ADFNet / Mamba / DANN / GRL):
+#   torch>=2.1.0
+#   mamba-ssm>=2.2.0
