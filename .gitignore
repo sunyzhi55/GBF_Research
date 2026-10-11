@@ -24,3 +24,5 @@ scripts/linear_probe_identity.py
 legacy/
 docs/
 mock/
+
+result*

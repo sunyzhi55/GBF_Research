@@ -6,7 +6,7 @@ raw JSONL rather than from the operator feature table:
 
   * **deviation** — the GBF signal itself: per-window ``[mean, std]`` of the
     gaze-target deviation distance (FatigueGuard ``deviation_px`` via
-    ``compute_adf_features`` ch0; GAIPAT ``deviation_cm``). This mirrors the
+    ``compute_gbf_features`` ch0; GAIPAT ``deviation_cm``). This mirrors the
     original ``ADF_intra_inter_group_MMD`` representation.
   * **facial** — the non-gaze negative control: per-window ``[mean, std]`` of the
     flattened ``facial_landmark_35`` (NO pitch_yaw / head pose — that is the gaze
@@ -61,7 +61,7 @@ def fg_raw_window_table(
     [mean, std] of the flattened facial landmarks (``None`` if the field is
     absent everywhere). Rows are aligned across the three outputs.
     """
-    from data.features import compute_adf_features
+    from data.features import compute_gbf_features
     from data.io import discover_sequences, iter_jsonl
     from analysis.gamma_window import extract_frame_landmarks, sliding_window_starts
 
@@ -76,8 +76,8 @@ def fg_raw_window_table(
         if len(records) < window_size:
             continue
         state = "alert" if seq.label == 0 else "fatigue"  # FatigueGuard: label 0 = high focus
-        adf = compute_adf_features(records, seq.task_type, local_mean_size, per_sample_norm)
-        drift = np.asarray(adf[:, 0], dtype=np.float64)
+        chan = compute_gbf_features(records, seq.task_type, local_mean_size, per_sample_norm)
+        drift = np.asarray(chan[:, 0], dtype=np.float64)
         frames_lm = extract_frame_landmarks(records, landmark_dim)
         have_face = frames_lm.shape[1] > 0
         for st in sliding_window_starts(len(drift), window_size, stride):

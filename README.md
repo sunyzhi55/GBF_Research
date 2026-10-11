@@ -1,5 +1,12 @@
 # ADFNet：任务完成驱动的跨受试者疲劳检测框架
 
+> ⚠️ **历史存档说明（2026-09 起）**：本 README 描述的 ADFNet 深度学习 track 已整体归档至
+> [`legacy/`](legacy/README.md)（`models/`、`training/`、`utils/`、`data/{dataset,split,gaipat_dataset}`、
+> `legacy/scripts/`、`legacy/configs/default.yaml`），**不再维护，默认无法直接运行**。
+> 文中提到的 `scripts/...`、`src/models/...` 等路径均已移入 `legacy/` 下对应位置；
+> 共享数据层（`src/data/io.py`、`src/data/features.py`）仍留在 `src/`，由当前主线复用。
+> **当前主线（GBF 跨对象专注指纹算子）请见 [`README_GBF.md`](README_GBF.md)。**
+
 ADFNet 基于 TF-GAM 与网络架构流程实现。模型将疲劳/专注状态建模为视线动态与任务目标轨迹之间的耦合质量，并通过 **Gamma 分布偏移**、**Mamba-MLA 时序编码**和 **GRL 对抗解耦**提升跨受试者泛化能力。
 
 ## 项目结构

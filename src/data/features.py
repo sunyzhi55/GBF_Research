@@ -31,12 +31,21 @@ def sliding_mean(values: np.ndarray, window_size: int) -> np.ndarray:
     return output
 
 
-def compute_adf_features(
+def compute_gbf_features(
     records: list[dict],
     task_type: str,
     local_mean_size: int = 16,
     per_sample_norm: bool = False,
 ) -> np.ndarray:
+    """Per-frame GBF source-signal channels from one JSONL sequence.
+
+    Channel 0 is the gaze-target deviation distance (the GBF operator's raw
+    signal); channels 1-2 (diff / local mean) are kept for the legacy deep
+    track and are ignored by the GBF operator.
+
+    Preference order: the precomputed ``deviation_px_after_calibrate`` field,
+    else the nearest-target distance from the calibrated gaze point.
+    """
     distances: list[float] = []
     for record in records:
         deviation = record.get("deviation_px_after_calibrate")
@@ -63,6 +72,11 @@ def compute_adf_features(
     diff = np.diff(drift, prepend=drift[:1])
     local_mean = sliding_mean(drift, local_mean_size)
     return np.stack([drift, diff.astype(np.float32), local_mean], axis=-1)
+
+
+# Backward-compatible alias: legacy/ (deep track) and supplementary/ still
+# import the old ADF-era name. New GBF code should use ``compute_gbf_features``.
+compute_adf_features = compute_gbf_features
 
 
 def average_landmarks(records: list[dict], landmark_dim: int = 70) -> np.ndarray:

@@ -2,26 +2,42 @@
 """Joint-separability (confidence-ellipse) experiment for the GBF operator.
 
 Rebuilt as a clean GBF experiment (the old Gamma θ/k version lives, unchanged, in
-``supplementary/verify_h1_h2_core.py`` -> ``figures.py::fig3``). Two panels:
+``supplementary/verify_h1_h2_core.py`` -> ``figures.py::fig3``). Two panels per
+task mode:
 
-  (a) **GBF channel** — 95% confidence ellipses of the high- vs low-focus window
-      clouds in a 2-D plane spanned by TWO operator features chosen IN CODE below
-      (``GBF_FEATURES``). Default ``[sigma, iqr]``: both are empirical distribution
-      statistics computed directly from the window samples, so they are
-      methodologically commensurate. (``theta``/``k`` are Gamma-MLE parameters — a
-      different estimator family — and should NOT be mixed with sigma/iqr in one
-      joint ellipse; see README_GBF.md §4.)
+  (a) **GBF channel** — 95% confidence ellipses of the high- vs low-focus clouds
+      in a 2-D plane spanned by TWO operator features chosen IN CODE below
+      (``GBF_FEATURES``). Default ``[sigma, iqr]``: both are empirical
+      distribution statistics computed directly from the window samples, so they
+      are methodologically commensurate. (``theta``/``k`` are Gamma-MLE
+      parameters — a different estimator family — and should NOT be mixed with
+      sigma/iqr in one joint ellipse; see README_GBF.md §4.)
   (b) **Facial negative control** — the same ellipses on the non-gaze channel
       (facial_landmark_35 -> pooled PCA pc1/pc2). Expected to barely separate.
 
-Quantifies, per channel: centroid distance ``D_between``, separation ratio ``SR``,
-95% ellipse overlap fraction, and a state-label permutation p. Channel specificity
-= GBF separates (high SR, low overlap, small p) while the facial control does not.
+Analysis unit (20261012 revision): the PRIMARY ellipse / SR / permutation are
+computed on **per-subject state means** — one point per subject-state, equal
+weight per subject — which matches the quantifier of the cross-subject
+fingerprint claim ("same-state SUBJECTS cluster apart from the other state")
+and keeps the state-label permutation strict (n ≈ 19 per state, no
+autocorrelated overlapping windows). The per-window results are kept ONLY as
+appendix metric rows (``unit="window"`` in ``separability_metrics.csv`` /
+``separability_summary.json``); the figure itself draws subject means only,
+styled after the archived ``figures.fig3_confidence_ellipses`` (white-edged
+dots, unlabelled ellipses, annotation top-left, legend bottom-right). SR /
+overlap values from the two units are NOT comparable (aggregation shrinks the
+within-state radius).
+
+Quantifies, per channel and unit: centroid distance ``D_between``,
+separation ratio ``SR``, 95% ellipse overlap fraction, and a state-label
+permutation p. Channel specificity = GBF separates (high SR, low overlap,
+small p) while the facial control does not.
 
 Input  : --features  operator_features_n19.csv  (focus30_operator_build.py)
          --data-root FatigueGuard JSONL         (for the facial control panel)
-Outputs: separability_metrics.csv, separability_summary.json,
-         separability_ellipses.{png,pdf}
+Outputs: separability_metrics.csv (unit column: subject / window),
+         separability_summary.json,
+         separability_ellipses_{mode}.{png,pdf}  (one figure per task mode)
 """
 
 from __future__ import annotations
@@ -56,7 +72,7 @@ from analysis import focus_separability as fsep  # noqa: E402
 GBF_FEATURES = ["sigma", "iqr"]
 ALL_FEATURES = ["sigma", "iqr", "theta", "k", "abs_ULF", "abs_LF", "abs_MF",
                 "abs_TOTAL", "abs_NOISE", "LF_frac", "MF_frac", "d_alert_abs", "d_alert_norm"]
-MODE = "all"  # "all" / "easy" / "hard"
+DEFAULT_MODES = ["all", "easy", "hard"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -66,6 +82,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data-root", type=str, default=None,
                    help="FatigueGuard JSONL root (for the facial negative-control panel)")
     p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/separability")
+    p.add_argument("--modes", type=str, nargs="*", default=list(DEFAULT_MODES),
+                   help="task modes to analyse; one figure per mode")
     p.add_argument("--window-size", type=int, default=256)
     p.add_argument("--stride", type=int, default=128)
     p.add_argument("--local-mean-size", type=int, default=16)
@@ -78,47 +96,192 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
-def _draw_ellipse(ax, ell, color, label):
+def _draw_ellipse(ax, ell, color):
+    """95% data ellipse, mirroring ``figures._draw_ellipse`` (no legend entry)."""
     from matplotlib import patches
     if not ell:
         return
     e = patches.Ellipse(xy=(ell["mu"][0], ell["mu"][1]), width=ell["width"],
                         height=ell["height"], angle=ell["angle"],
-                        facecolor=color, edgecolor=color, alpha=0.18, linewidth=1.2, label=label)
+                        facecolor=color, edgecolor=color, alpha=0.18, linewidth=1.1)
     ax.add_patch(e)
     ax.plot(ell["mu"][0], ell["mu"][1], marker="o", color=color, markersize=4, zorder=5)
 
 
-def plot_panels(panels, out, level):
+def subject_mean_xy(df: pd.DataFrame, cols: list[str], mode: str):
+    """Per-subject state-mean points (equal weight per subject).
+
+    Filters to ``mode``, drops NaN windows, averages the features over all
+    windows of each (subject, state), and keeps only subjects present in BOTH
+    states. Returns (points_high, points_low, n_high, n_low).
+    """
+    sub = df if mode in ("all", "both") else df[df["task_type"] == mode]
+    sub = sub.dropna(subset=cols)
+    if sub.empty:
+        return None, None, 0, 0
+    g = sub.groupby(["subject_id", "state"], as_index=False)[cols].mean()
+    hi = g[g["state"] == fo.ALERT]
+    lo = g[g["state"] == fo.FATIGUE]
+    common = sorted(set(hi["subject_id"]) & set(lo["subject_id"]))
+    hi = hi[hi["subject_id"].isin(common)].sort_values("subject_id")
+    lo = lo[lo["subject_id"].isin(common)].sort_values("subject_id")
+    if not common:
+        return None, None, 0, 0
+    return (hi[cols].to_numpy(float), lo[cols].to_numpy(float), len(hi), len(lo))
+
+
+_ELL_KEYS = ("ell_high", "ell_low")  # matplotlib ellipse params, excluded from CSV/JSON
+
+
+def _metric_row(channel: str, features: str, mode: str, unit: str, sep: dict) -> dict:
+    return {"channel": channel, "features": features, "mode": mode, "unit": unit,
+            **{k: v for k, v in sep.items() if k not in _ELL_KEYS}}
+
+
+def _strip_ell(sep: dict) -> dict:
+    """JSON-safe view of a separation dict (drop matplotlib ellipse params)."""
+    return {k: v for k, v in sep.items() if k not in _ELL_KEYS}
+
+
+def _safe_summary(hi, lo, level: float, n_perm: int, seed: int) -> dict:
+    """separation_summary with NaN placeholders when a unit has too few points."""
+    hi = np.asarray(hi, dtype=float) if hi is not None else np.zeros((0, 2))
+    lo = np.asarray(lo, dtype=float) if lo is not None else np.zeros((0, 2))
+    ok = (hi.ndim == 2 and lo.ndim == 2 and hi.shape[1] == 2 and lo.shape[1] == 2
+          and hi.shape[0] >= 3 and lo.shape[0] >= 3)
+    if not ok:
+        return {"n_high": int(hi.shape[0]) if hi.ndim == 2 else 0,
+                "n_low": int(lo.shape[0]) if lo.ndim == 2 else 0,
+                "D_between": float("nan"), "R_high": float("nan"), "R_low": float("nan"),
+                "SR": float("nan"), "SR_perm_p": float("nan"),
+                "ellipse_overlap_frac_of_min": float("nan"),
+                "ellipse_overlap_jaccard": float("nan"), "ellipse_overlapping": None,
+                "ell_high": None, "ell_low": None}
+    return fsep.separation_summary(hi, lo, level=level, n_perm=n_perm, seed=seed)
+
+
+def _plot_panel(ax, pn, level):
+    """Panel style mirrors ``figures.fig3_confidence_ellipses``: subject-mean
+    scatter (white-edged dots), unlabelled ellipses, annotation box top-left,
+    legend (High/Low focus only) bottom-right."""
+    hi_s, lo_s = pn["high_subjects"], pn["low_subjects"]
+    sep = pn["sep"]
+    for pts, color, lab in ((hi_s, pn["c_high"], "High focus"),
+                            (lo_s, pn["c_low"], "Low focus")):
+        if pts is not None and len(pts):
+            ax.scatter(pts[:, 0], pts[:, 1], s=15, color=color,
+                       edgecolors="white", linewidths=0.3, zorder=4, label=lab)
+    _draw_ellipse(ax, sep.get("ell_high"), pn["c_high"])
+    _draw_ellipse(ax, sep.get("ell_low"), pn["c_low"])
+    ax.set_xlabel(pn["xlabel"]); ax.set_ylabel(pn["ylabel"])
+    ax.set_title(pn["title"])
+    ax.legend(loc="lower right")
+    ax.text(0.02, 0.98,
+            f"SR = {sep.get('SR', float('nan')):.2f} (subject-level)\n"
+            f"overlap = {sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}%\n"
+            f"perm p = {sep.get('SR_perm_p', float('nan')):.3g}\n"
+            f"n = ({sep.get('n_high')}/{sep.get('n_low')}) subjects",
+            transform=ax.transAxes, ha="left", va="top", fontsize=6.5,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="white", edgecolor="0.8", alpha=0.92))
+    ax.relim(); ax.autoscale_view()
+
+
+def plot_panels(panels, out: Path, level: float, mode: str) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     try:
-        from analysis.nature_style import ALERT_COLOR, FATIGUE_COLOR, set_nature_rc
+        from analysis.nature_style import (ALERT_COLOR, DOUBLE_COL, FATIGUE_COLOR,
+                                           add_panel_label, save_fig, set_nature_rc)
         set_nature_rc()
-    except Exception:
-        ALERT_COLOR, FATIGUE_COLOR = "#4C72B0", "#C44E52"
+    except Exception:  # fallback if nature_style is unavailable
+        ALERT_COLOR, FATIGUE_COLOR = "#2E86AB", "#A23B72"
+        DOUBLE_COL, add_panel_label, save_fig = 180 / 25.4, None, None
     panels = [p for p in panels if p is not None]
-    fig, axes = plt.subplots(1, len(panels), figsize=(4.6 * len(panels), 4.0), squeeze=False)
-    for ax, pn in zip(axes[0], panels):
-        hi, lo, sep = pn["high"], pn["low"], pn["sep"]
-        ax.scatter(hi[:, 0], hi[:, 1], s=6, color=ALERT_COLOR, alpha=0.35, edgecolors="none", label="High focus")
-        ax.scatter(lo[:, 0], lo[:, 1], s=6, color=FATIGUE_COLOR, alpha=0.35, edgecolors="none", label="Low focus")
-        _draw_ellipse(ax, sep.get("ell_high"), ALERT_COLOR, f"{level*100:.0f}% high")
-        _draw_ellipse(ax, sep.get("ell_low"), FATIGUE_COLOR, f"{level*100:.0f}% low")
-        ax.set_xlabel(pn["xlabel"]); ax.set_ylabel(pn["ylabel"])
-        ax.set_title(pn["title"])
-        ax.legend(loc="best", fontsize=6)
-        ax.text(0.02, 0.98,
-                f"SR={sep.get('SR', float('nan')):.2f}\noverlap={sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}%\n"
-                f"perm p={sep.get('SR_perm_p', float('nan')):.3g}\nn=({sep.get('n_high')}/{sep.get('n_low')})",
-                transform=ax.transAxes, ha="left", va="top", fontsize=6.5,
-                bbox=dict(boxstyle="round,pad=0.3", facecolor="white", edgecolor="0.8", alpha=0.9))
-        ax.relim(); ax.autoscale_view()
+    fig, axes = plt.subplots(1, len(panels), figsize=(DOUBLE_COL, DOUBLE_COL * 0.52), squeeze=False)
+    for i, (ax, pn) in enumerate(zip(axes[0], panels)):
+        _plot_panel(ax, pn, level)
+        if add_panel_label is not None:
+            add_panel_label(ax, "ab"[i])
     fig.tight_layout()
-    fig.savefig(out / "separability_ellipses.png", dpi=200)
-    fig.savefig(out / "separability_ellipses.pdf")
-    plt.close(fig)
+    if save_fig is not None:
+        save_fig(fig, out / f"separability_ellipses_{mode}")
+    else:
+        fig.savefig(out / f"separability_ellipses_{mode}.png", dpi=200)
+        fig.savefig(out / f"separability_ellipses_{mode}.pdf")
+        plt.close(fig)
+
+
+def channel_panels_for_mode(feat: pd.DataFrame, fmeta: pd.DataFrame | None,
+                            gbf_cols: list[str], mode: str,
+                            level: float, n_perm: int, seed: int):
+    """Compute subject-level + window-level separations for one mode.
+
+    Returns (panels, metric_rows, mode_summary_dict).
+    """
+    ALERT_C, FATIGUE_C = "#4C72B0", "#C44E52"
+    panels, metric_rows = [], []
+    mode_summary: dict = {}
+
+    # ---- GBF channel ----
+    sub = feat if mode in ("all", "both") else feat[feat["task_type"] == mode]
+    d = sub.dropna(subset=gbf_cols)
+    if d.empty or d["state"].nunique() < 2 or d["subject_id"].nunique() < 3:
+        print(f"  [skip] mode {mode}: insufficient GBF windows/subjects")
+        return [], [], {}
+    Xw = d[gbf_cols].to_numpy(float)
+    is_hi = (d["state"] == fo.ALERT).to_numpy()
+    hi_s, lo_s, n_hi_s, n_lo_s = subject_mean_xy(feat, gbf_cols, mode)
+    win_sep = _safe_summary(Xw[is_hi], Xw[~is_hi], level, n_perm, seed)
+    subj_sep = _safe_summary(hi_s, lo_s, level, n_perm, seed)
+    metric_rows.append(_metric_row("GBF", "/".join(gbf_cols), mode, "subject", subj_sep))
+    metric_rows.append(_metric_row("GBF", "/".join(gbf_cols), mode, "window", win_sep))
+    panels.append({
+        "high_subjects": hi_s, "low_subjects": lo_s, "sep": subj_sep,
+        "c_high": ALERT_C, "c_low": FATIGUE_C,
+        "xlabel": gbf_cols[0], "ylabel": gbf_cols[1],
+        "title": f"GBF channel ({gbf_cols[0]} vs {gbf_cols[1]}) — {mode}",
+    })
+    print(f"  [GBF {'/'.join(gbf_cols)} | {mode} | subject] "
+          f"SR={subj_sep.get('SR', float('nan')):.3f} "
+          f"D_between={subj_sep.get('D_between', float('nan')):.2f} "
+          f"overlap={subj_sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}% "
+          f"perm p={subj_sep.get('SR_perm_p', float('nan')):.4g} "
+          f"n=({subj_sep.get('n_high')}/{subj_sep.get('n_low')}) subjects")
+    print(f"  [GBF {'/'.join(gbf_cols)} | {mode} | window] "
+          f"SR={win_sep.get('SR', float('nan')):.3f} "
+          f"overlap={win_sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}% "
+          f"perm p={win_sep.get('SR_perm_p', float('nan')):.4g} "
+          f"n=({win_sep.get('n_high')}/{win_sep.get('n_low')}) windows")
+    mode_summary["gbf"] = {"subject": _strip_ell(subj_sep), "window": _strip_ell(win_sep)}
+
+    # ---- facial negative control ----
+    if fmeta is not None and not fmeta.empty and {"pc1", "pc2"} <= set(fmeta.columns):
+        fh_s, fl_s, fnh, fnl = subject_mean_xy(fmeta, ["pc1", "pc2"], mode)
+        fsub = fmeta if mode in ("all", "both") else fmeta[fmeta["task_type"] == mode]
+        fsub = fsub.dropna(subset=["pc1", "pc2"])
+        fh_w = fsub[fsub.state == fo.ALERT][["pc1", "pc2"]].to_numpy(float)
+        fl_w = fsub[fsub.state == fo.FATIGUE][["pc1", "pc2"]].to_numpy(float)
+        if (fh_s is not None and len(fh_s) >= 3 and len(fl_s) >= 3) or (len(fh_w) >= 3 and len(fl_w) >= 3):
+            f_win_sep = _safe_summary(fh_w, fl_w, level, n_perm, seed)
+            f_subj_sep = _safe_summary(fh_s, fl_s, level, n_perm, seed)
+            metric_rows.append(_metric_row("facial_control", "pc1/pc2", mode, "subject", f_subj_sep))
+            metric_rows.append(_metric_row("facial_control", "pc1/pc2", mode, "window", f_win_sep))
+            panels.append({
+                "high_subjects": fh_s, "low_subjects": fl_s, "sep": f_subj_sep,
+                "c_high": ALERT_C, "c_low": FATIGUE_C,
+                "xlabel": "Facial PC1", "ylabel": "Facial PC2",
+                "title": f"Facial appearance (negative control) — {mode}",
+            })
+            print(f"  [Facial pc1/pc2 | {mode} | subject] "
+                  f"SR={f_subj_sep.get('SR', float('nan')):.3f} "
+                  f"overlap={f_subj_sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}% "
+                  f"perm p={f_subj_sep.get('SR_perm_p', float('nan')):.4g} "
+                  f"n=({f_subj_sep.get('n_high')}/{f_subj_sep.get('n_low')}) subjects")
+            mode_summary["facial_control"] = {"subject": _strip_ell(f_subj_sep), "window": _strip_ell(f_win_sep)}
+        else:
+            print(f"  [Facial pc1/pc2 | {mode}] too few subjects/windows — skipped")
+    return panels, metric_rows, mode_summary
 
 
 def main() -> None:
@@ -130,31 +293,16 @@ def main() -> None:
     if not fpath.exists():
         raise SystemExit(f"missing {fpath}; run focus30_operator_build.py first")
     feat = pd.read_csv(fpath, dtype={"subject_id": str})
-    sub = feat if MODE in ("all", "both") else feat[feat.task_type == MODE]
-    print(f"Operator features: {len(sub)} windows (mode={MODE}) | GBF_FEATURES={GBF_FEATURES}")
+    print(f"Operator features: {len(feat)} windows | {feat.subject_id.nunique()} subjects "
+          f"| GBF_FEATURES={GBF_FEATURES} | modes={args.modes}")
 
-    gbf_cols = [c for c in GBF_FEATURES if c in sub.columns]
+    gbf_cols = [c for c in GBF_FEATURES if c in feat.columns]
     if len(gbf_cols) != 2:
         raise SystemExit(f"GBF_FEATURES must name exactly 2 existing columns; got {gbf_cols}. "
                          f"Available: {ALL_FEATURES}")
-    d = sub.dropna(subset=gbf_cols)
-    Xg = d[gbf_cols].to_numpy(float)
-    is_hi = (d["state"] == fo.ALERT).to_numpy()
-    gbf_hi, gbf_lo = Xg[is_hi], Xg[~is_hi]
-    gbf_sep = fsep.separation_summary(gbf_hi, gbf_lo, level=args.level, n_perm=args.n_perm, seed=args.seed)
-    print(f"  [GBF {'/'.join(gbf_cols)}] SR={gbf_sep.get('SR', float('nan')):.3f} "
-          f"D_between={gbf_sep.get('D_between', float('nan')):.2f} "
-          f"overlap={gbf_sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}% "
-          f"perm p={gbf_sep.get('SR_perm_p', float('nan')):.4g}")
 
-    panels = [{"high": gbf_hi, "low": gbf_lo, "sep": gbf_sep,
-               "xlabel": gbf_cols[0], "ylabel": gbf_cols[1],
-               "title": f"(a) GBF channel — {gbf_cols[0]} vs {gbf_cols[1]}"}]
-    metric_rows = [{"channel": "GBF", "features": "/".join(gbf_cols), "mode": MODE,
-                    **{k: v for k, v in gbf_sep.items() if not k.startswith("ell")}}]
-
-    # ---- facial negative control ----
-    face_sep = None
+    # ---- facial per-window PCA table (shared across modes) ----
+    fmeta = None
     if args.data_root:
         root = Path(args.data_root)
         if root.exists():
@@ -163,20 +311,7 @@ def main() -> None:
                 args.per_sample_norm, args.landmark_dim)
             if face is not None:
                 fmeta = fr.facial_pca_windows(face, meta, n_components=2, seed=args.seed)
-                fsub = fmeta if MODE in ("all", "both") else fmeta[fmeta.task_type == MODE]
-                fsub = fsub.dropna(subset=["pc1", "pc2"])
-                fh = fsub[fsub.state == fo.ALERT][["pc1", "pc2"]].to_numpy(float)
-                fl = fsub[fsub.state == fo.FATIGUE][["pc1", "pc2"]].to_numpy(float)
-                if len(fh) >= 3 and len(fl) >= 3:
-                    face_sep = fsep.separation_summary(fh, fl, level=args.level, n_perm=args.n_perm, seed=args.seed)
-                    print(f"  [Facial control pc1/pc2] SR={face_sep.get('SR', float('nan')):.3f} "
-                          f"overlap={face_sep.get('ellipse_overlap_frac_of_min', float('nan'))*100:.1f}% "
-                          f"perm p={face_sep.get('SR_perm_p', float('nan')):.4g}")
-                    panels.append({"high": fh, "low": fl, "sep": face_sep,
-                                   "xlabel": "Facial PC1", "ylabel": "Facial PC2",
-                                   "title": "(b) Facial appearance (negative control)"})
-                    metric_rows.append({"channel": "facial_control", "features": "pc1/pc2", "mode": MODE,
-                                        **{k: v for k, v in face_sep.items() if not k.startswith("ell")}})
+                print(f"Facial control: {len(fmeta)} windows -> pooled PCA pc1/pc2")
             else:
                 print("  [warn] facial_landmark_35 absent — negative-control panel skipped")
         else:
@@ -184,34 +319,50 @@ def main() -> None:
     else:
         print("  [info] no --data-root: GBF panel only (pass --data-root for the facial control)")
 
-    pd.DataFrame(metric_rows).to_csv(out / "separability_metrics.csv", index=False, float_format="%.6g")
+    metric_rows: list[dict] = []
+    per_mode: dict = {}
+    for mode in args.modes:
+        print(f"=== mode: {mode} ===")
+        panels, rows, mode_summary = channel_panels_for_mode(
+            feat, fmeta, gbf_cols, mode, args.level, args.n_perm, args.seed)
+        metric_rows += rows
+        per_mode[mode] = mode_summary
+        if not args.no_plot and panels:
+            try:
+                plot_panels(panels, out, args.level, mode)
+            except Exception as e:
+                print(f"  [skip] plot {mode}: {e}")
 
-    specificity = None
-    if face_sep is not None:
-        specificity = {
-            "SR_gbf_minus_facial": float(gbf_sep.get("SR", np.nan) - face_sep.get("SR", np.nan)),
-            "overlap_gbf_lt_facial": bool(gbf_sep.get("ellipse_overlap_frac_of_min", 1.0)
-                                          < face_sep.get("ellipse_overlap_frac_of_min", 0.0)),
-        }
+    pd.DataFrame(metric_rows).to_csv(out / "separability_metrics.csv",
+                                     index=False, float_format="%.6g")
+
+    # channel specificity at the PRIMARY (subject) unit, per mode
+    specificity = {}
+    for mode, ms in per_mode.items():
+        g = ms.get("gbf", {}).get("subject", {})
+        f = ms.get("facial_control", {}).get("subject")
+        if g.get("SR") is not None and np.isfinite(g.get("SR", np.nan)) and f:
+            specificity[mode] = {
+                "SR_gbf_minus_facial": float(g["SR"] - f.get("SR", np.nan)),
+                "overlap_gbf_lt_facial": bool(g.get("ellipse_overlap_frac_of_min", 1.0)
+                                              < f.get("ellipse_overlap_frac_of_min", 0.0)),
+            }
+
     summary = {
-        "config": {k: v for k, v in vars(args).items()},
-        "gbf_features": gbf_cols, "all_features": ALL_FEATURES, "mode": MODE,
-        "gbf": {k: v for k, v in gbf_sep.items() if not k.startswith("ell")},
-        "facial_control": ({k: v for k, v in face_sep.items() if not k.startswith("ell")}
-                           if face_sep is not None else None),
-        "channel_specificity": specificity,
-        "note": ("联合分离性：GBF 通道（默认 [sigma,iqr] 同族经验统计量）高/低专注 95% 置信椭圆应彼此分离"
-                 "（SR 大、overlap 小、perm p 小）；面部阴性对照应几乎重叠（SR≈0）。"
-                 "特征轴由代码顶部 GBF_FEATURES 全局变量指定，不走命令行；sigma/iqr 与 theta/k 不同源，勿混轴。"),
+        "config": vars(args),
+        "gbf_features": gbf_cols, "all_features": ALL_FEATURES, "modes": args.modes,
+        "unit": "subject means = PRIMARY (cross-subject claim); window = appendix",
+        "per_mode": per_mode,
+        "channel_specificity_subject_level": specificity or None,
+        "note": ("联合分离性（20261012 改版）：主证据为**被试级**——每被试-状态一个均值点（每被试等权），"
+                 "95% 置信椭圆、SR、置换检验均在被试均值上计算（置换对象为被试点，严格、无重叠窗自相关）；"
+                 "窗口级点云仅作背景散点与附录度量（unit=window），两单元的 SR/overlap 数值不可直接比较"
+                 "（聚合缩小态内半径）。GBF 通道（默认 [sigma,iqr] 同族经验统计量）应分离"
+                 "（SR 大、overlap 小、perm p 小），面部阴性对照应几乎重叠（SR≈0）。"
+                 "特征轴由代码顶部 GBF_FEATURES 指定；sigma/iqr 与 theta/k 不同源，勿混轴。"),
     }
     (out / "separability_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
-
-    if not args.no_plot:
-        try:
-            plot_panels(panels, out, args.level)
-        except Exception as e:
-            print(f"  [skip] plot: {e}")
 
     print(f"\nOutputs written to: {out.resolve()}")
 

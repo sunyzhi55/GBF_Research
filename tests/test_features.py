@@ -8,7 +8,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from data.features import average_landmarks, compute_adf_features, nearest_target_distance, sliding_mean
+from data.features import average_landmarks, compute_gbf_features, nearest_target_distance, sliding_mean
 
 
 def test_nearest_target_distance_for_hard_targets() -> None:
@@ -21,7 +21,7 @@ def test_sliding_mean_uses_trailing_window() -> None:
     np.testing.assert_allclose(sliding_mean(values, 2), [1.0, 1.5, 2.5, 3.5])
 
 
-def test_compute_adf_features_easy_shape_and_diff() -> None:
+def test_compute_gbf_features_easy_shape_and_diff() -> None:
     records = [
         {
             "gaze_screen_tf_calibrate_xy_px": [0, 0],
@@ -34,11 +34,11 @@ def test_compute_adf_features_easy_shape_and_diff() -> None:
             "deviation_px_after_calibrate": 4.5,
         },
     ]
-    adf = compute_adf_features(records, "easy", local_mean_size=2)
-    assert adf.shape == (2, 3)
-    np.testing.assert_allclose(adf[:, 0], [1.5, 4.5])
-    np.testing.assert_allclose(adf[:, 1], [0.0, 3.0])
-    np.testing.assert_allclose(adf[:, 2], [1.5, 3.0])
+    feat = compute_gbf_features(records, "easy", local_mean_size=2)
+    assert feat.shape == (2, 3)
+    np.testing.assert_allclose(feat[:, 0], [1.5, 4.5])
+    np.testing.assert_allclose(feat[:, 1], [0.0, 3.0])
+    np.testing.assert_allclose(feat[:, 2], [1.5, 3.0])
 
 
 def test_average_landmarks_handles_inconsistent_shapes() -> None:

@@ -43,9 +43,6 @@ DEFAULT_BANDS = {"ULF": (0.0, 0.1), "LF": (0.1, 0.5), "MF": (0.5, 2.0),
                  "TOTAL": (0.1, 2.0), "NOISE": (2.0, 15.0)}
 DEFAULT_SPEC_BAND = (0.1, 2.0)
 
-# gamma_params_table.csv column -> operator feature name
-TIME_COLMAP = {"sigma": "std_dev", "iqr": "iqr", "theta": "theta_hat", "k": "k_hat"}
-
 FEATURE_GROUPS: dict[str, list[str]] = {
     "time": ["sigma", "iqr", "theta", "k"],
     "freq_abs": ["abs_ULF", "abs_LF", "abs_MF", "abs_TOTAL", "abs_NOISE"],
@@ -62,12 +59,18 @@ ALERT, FATIGUE = "alert", "fatigue"  # high-focus / low-focus
 
 
 def default_config() -> dict:
+    """Machine-read defaults; mirrors the consumed keys of focus_operator.yaml.
+
+    NOTE: the YAML's ``input`` / ``features`` / ``output`` / ``cross_subject`` /
+    ``hyperparameters`` / ``subject_inclusion`` / ``boundary`` sections are
+    declarative documentation — only window / bands / spectral_vector_band /
+    d_alert.k are loaded by ``load_operator_config``.
+    """
     return {
         "window": {"size": 256, "stride": 128, "fps": 30.0},
         "bands": dict(DEFAULT_BANDS),
         "spectral_vector_band": list(DEFAULT_SPEC_BAND),
         "d_alert": {"k": 4, "k_range": [2, 8]},
-        "seed": 42,
     }
 
 

@@ -2,10 +2,10 @@
 # One-shot runner for the 20260914 P0 pipeline (focus30_*).
 #
 # Usage:
-#   bash scripts/focus30_run_all.sh <JSONL_DATA_ROOT> <EYE_METRICS_CSV> [OUTPUT_BASE]
+#   bash supplementary/focus30_run_all.sh <JSONL_DATA_ROOT> <EYE_METRICS_CSV> [OUTPUT_BASE]
 #
 # Example:
-#   bash scripts/focus30_run_all.sh \
+#   bash supplementary/focus30_run_all.sh \
 #       /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate \
 #       hongmo_results/eye_metrics/eye_metrics_by_condition.csv \
 #       outputs/focus30
@@ -17,7 +17,7 @@
 
 
 # python scripts/extract_gamma_params.py
-# NPERSEG_MAIN=512 bash scripts/focus30_run_all.sh /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/eye_metrics outputs/focus30
+# NPERSEG_MAIN=512 bash supplementary/focus30_run_all.sh /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/eye_metrics outputs/focus30
 set -euo pipefail
 
 DATA_ROOT="${1:?need JSONL data root}"
@@ -46,7 +46,7 @@ python scripts/focus30_state_manipulation.py --eye-csv "$EYE_CSV" \
     --output-dir "$OUT/state_manipulation"
 
 echo "=== [3] §12.4/12.5/12.6/12.11 frequency + D_alert + permutation + freq LOSO ==="
-python scripts/focus30_frequency.py --results-dir "$EXTRACT" \
+python supplementary/focus30_frequency.py --results-dir "$EXTRACT" \
     --output-dir "$OUT/frequency" --fps "$FPS" \
     --nperseg-main "$NPERSEG_MAIN" --nperseg-choices $NPERSEG_CHOICES
 
@@ -55,7 +55,7 @@ python scripts/focus30_nongaze_control.py --data-root "$DATA_ROOT" \
     --output-dir "$OUT/nongaze"
 
 echo "=== [5] §12.12 self-anchoring control S4.12 (needs frequency output) ==="
-python scripts/focus30_self_anchor.py --results-dir "$EXTRACT" \
+python supplementary/focus30_self_anchor.py --results-dir "$EXTRACT" \
     --freq-dir "$OUT/frequency" --output-dir "$OUT/self_anchor" --nperseg "$NPERSEG_MAIN"
 
 echo "=== [6] §12.10/12.13 identity mixed models + multiple comparisons ==="

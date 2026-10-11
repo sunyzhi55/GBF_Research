@@ -14,6 +14,12 @@ quantify how well the two states separate:
 The GBF channel should separate (high SR, low overlap, small p) while the facial
 negative control should not (SR near 0, ellipses largely overlapping) — the
 modality/channel-specificity statement, now on the n=19 operator features.
+
+The point clouds may be EITHER per-window points (distributional view; labels
+permutation then affected by overlapping-window autocorrelation) OR per-subject
+state means (primary unit for the cross-subject claim; strict permutation,
+~19 points per state) — the caller chooses the unit. Values from the two units
+are not comparable (aggregation shrinks the within-state radius).
 """
 
 from __future__ import annotations

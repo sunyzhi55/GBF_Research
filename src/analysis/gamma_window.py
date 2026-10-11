@@ -1,4 +1,4 @@
-"""Per-window Gamma fitting over the existing ADF extraction pipeline.
+"""Per-window Gamma fitting over the GBF extraction pipeline.
 
 Experiment 1 of the core-experiment plan v3 (supervisor 20260831):
 
@@ -16,9 +16,9 @@ Experiment 1 of the core-experiment plan v3 (supervisor 20260831):
 
 Design notes
 ------------
-* Deviation source reuses ``compute_adf_features`` (channel 0 = drift),
-  i.e. the exact feature pipeline of the AAAI paper (field
-  ``deviation_px_before_calibrate`` with the calibrated-gaze fallback).
+* Deviation source reuses ``compute_gbf_features`` (channel 0 = deviation
+  distance; field ``deviation_px_after_calibrate`` with the nearest-target
+  fallback from the calibrated gaze point).
 * By default the Gamma fit uses RAW pixel deviations (physical units).
   Gamma shape k is invariant under any linear rescaling, so k results are
   identical under per-sample normalisation; theta is reported in pixels.
@@ -34,7 +34,7 @@ from dataclasses import dataclass, asdict
 import numpy as np
 from scipy import stats as sps
 
-from data.features import compute_adf_features
+from data.features import compute_gbf_features
 from data.io import SequenceInfo, iter_jsonl, parse_points
 
 DEFAULT_EPS = 1.0e-6
@@ -166,8 +166,8 @@ def extract_sequence_windows(
 ) -> tuple[list[WindowGammaRecord], np.ndarray]:
     """Extract Gamma-parameter records for one FatigueGuard JSONL sequence;
     also return the raw drift channel for later histogram plotting."""
-    adf = compute_adf_features(records, seq.task_type, local_mean_size, per_sample_norm)
-    drift = np.asarray(adf[:, 0], dtype=np.float64)
+    chan = compute_gbf_features(records, seq.task_type, local_mean_size, per_sample_norm)
+    drift = np.asarray(chan[:, 0], dtype=np.float64)
     state = sequence_state(seq)
     out = fit_windows_for_drift(
         drift, seq.subject_id, seq.task_type, state, seq.path.name,
@@ -303,39 +303,3 @@ def extract_facial_window_features(
     if not rows:
         return np.zeros((0, 2 * frames.shape[1]), dtype=np.float32)
     return np.stack(rows).astype(np.float32)
-
-
-# ──────────────────────────────────────────────────────────────────────
-# Helpers for downstream analysis
-# ──────────────────────────────────────────────────────────────────────
-
-
-def subject_state_points(
-    df,
-    task_mode: str = "all",
-    k_col: str = "k_hat",
-    theta_col: str = "theta_hat",
-    mode_column: str = "task_type",
-):
-    """Aggregate a parameter table into per-subject state points.
-
-    mode_column semantics:
-      * "task_type" (window-level table): task_mode "all"/"both" keeps
-        every row (per-task filtering otherwise);
-      * "task_mode" (aggregated table): rows are tagged easy/hard/all
-        explicitly, so task_mode is always matched EXACTLY (the "all"
-        rows are the pooled-across-tasks fits, each frame counted once).
-    """
-    sub = df
-    if mode_column == "task_mode":
-        sub = sub[sub[mode_column] == task_mode]
-    elif task_mode not in ("all", "both", "all_tasks"):
-        sub = sub[sub[mode_column] == task_mode]
-    sub = sub[np.isfinite(sub[k_col]) & np.isfinite(sub[theta_col])]
-    points: dict[tuple[str, str], np.ndarray] = {}
-    windows: dict[tuple[str, str], np.ndarray] = {}
-    for (subj, state), grp in sub.groupby(["subject_id", "state"]):
-        vals = grp[[k_col, theta_col]].to_numpy(dtype=np.float64)
-        windows[(subj, state)] = vals
-        points[(subj, state)] = vals.mean(axis=0)
-    return points, windows

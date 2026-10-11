@@ -104,8 +104,16 @@ def test_drift_window_features_schema():
 # ── operator: subject inclusion + feature columns ────────────────────
 
 
-def test_load_subject_inclusion(tmp_path):
-    p = tmp_path / "included_subjects.csv"
+def _sandbox_tmp_dir(name: str) -> Path:
+    """Sandbox-safe tmp dir (pytest tmp_path may be unwritable here; mirrors
+    the ``_make_tmp_dir`` pattern in ``test_txt_adapter.py``)."""
+    d = Path(__file__).resolve().parent.parent / "outputs" / "_test_tmp" / "focus_operator" / name
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def test_load_subject_inclusion():
+    p = _sandbox_tmp_dir("inclusion") / "included_subjects.csv"
     pd.DataFrame({"id": ["1", "2", "13"], "included_in_main": [True, True, False]}).to_csv(p, index=False)
     ids = fo.load_subject_inclusion(p)
     assert ids == ["01", "02"]  # zero-padded, 13 filtered out
@@ -125,8 +133,9 @@ def test_feature_columns_and_groups():
     assert "dynamics" not in groups  # absent columns -> group not available
 
 
-def test_build_operator_features_end_to_end(tmp_path):
+def test_build_operator_features_end_to_end():
     # tiny synthetic gamma table + frame_deviations.npz
+    tmp = _sandbox_tmp_dir("operator_e2e")
     rng = np.random.default_rng(3)
     rows = []
     store = {}
@@ -141,9 +150,9 @@ def test_build_operator_features_end_to_end(tmp_path):
                                  "window_idx": wi, "window_start": start, "std_dev": w.std(ddof=1),
                                  "iqr": np.percentile(w, 75) - np.percentile(w, 25),
                                  "theta_hat": 10.0, "k_hat": 3.0})
-    gpath = tmp_path / "gamma_params_table.csv"
+    gpath = tmp / "gamma_params_table.csv"
     pd.DataFrame(rows).to_csv(gpath, index=False)
-    npath = tmp_path / "frame_deviations.npz"
+    npath = tmp / "frame_deviations.npz"
     np.savez(npath, **store)
     feat = fo.build_operator_features(gpath, npath, fo.default_config(), include_subjects=["01", "02"])
     assert not feat.empty
