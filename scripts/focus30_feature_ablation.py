@@ -16,6 +16,9 @@ Subsets (advisor's ablation list):
   d_alert_norm  normalised-shape D_alert  (T6)
   d_alert       both D_alert variants
   all           everything combined
+Per-feature attribution baselines (single feature alone):
+  sigma / iqr / theta / k / LF_frac / MF_frac
+  — does "σ/IQR 为主、θ 支持、k 辅助" hold at SINGLE-feature level?
 
 Input  : --features operator_features_n19.csv
 Outputs: feature_ablation_loso.csv, per_subject_loso.csv, feature_ablation_summary.json
@@ -47,7 +50,18 @@ SUBSETS: dict[str, list[str]] = {
     "d_alert_norm": ["d_alert_norm"],
     "d_alert": ["d_alert"],
     "all": ["time", "freq_abs", "freq_frac", "d_alert"],
+    # per-feature attribution baselines (raw column names; single feature alone)
+    "sigma": ["sigma"],
+    "iqr": ["iqr"],
+    "theta": ["theta"],
+    "k": ["k"],
+    "LF_frac": ["LF_frac"],
+    "MF_frac": ["MF_frac"],
 }
+
+# Subsets whose values are RAW feature-table column names (not FEATURE_GROUPS keys).
+RAW_COL_SUBSETS = {"total_power", "d_alert_abs", "d_alert_norm",
+                   "sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -114,8 +128,11 @@ def main() -> None:
         if sub.empty:
             continue
         for name, groups in SUBSETS.items():
-            cols = [c for c in groups if c in sub.columns] if name in ("total_power", "d_alert_abs", "d_alert_norm") \
-                else fo.feature_columns(sub, groups)
+            # raw-column subsets (singles / d_alert / total_power) vs FEATURE_GROUPS keys
+            if name in RAW_COL_SUBSETS:
+                cols = [c for c in groups if c in sub.columns]
+            else:
+                cols = fo.feature_columns(sub, groups)
             cols = [c for c in cols if c in sub.columns]
             if not cols:
                 continue
@@ -149,11 +166,19 @@ def main() -> None:
         a = ab[(ab["mode"] == main_mode) & (ab["subset"] == name)]["accuracy"]
         if len(a) and np.isfinite(base_acc):
             inc[name] = {"accuracy": float(a.iloc[0]), "increment_over_time": float(a.iloc[0]) - base_acc}
+    # single-feature attribution accuracies (main mode) — descriptive, no correction
+    per_feature = {}
+    for name in ("sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"):
+        a = ab[(ab["mode"] == main_mode) & (ab["subset"] == name)]["accuracy"]
+        if len(a):
+            per_feature[name] = float(a.iloc[0])
     summary = {"config": vars(args), "base_time_only_accuracy": base_acc,
                "increments": inc,
+               "per_feature_accuracy": per_feature or None,
                "note": ("特征消融：若仅 time(σ/IQR/θ) 即接近全特征准确率，则频域/D_alert 独立增量有限。"
                         "d_alert_abs vs d_alert_norm 增量对比回答 T6（绝对版强、归一化谱形版弱=整体抖动包装）。"
-                        "per_subject_loso.csv 供 T8 边界发现（错分被试）。")}
+                        "per_feature_accuracy 为单特征归因基线（描述性，未做多重比较校正；"
+                        "组级结论仍以 time/all 为准）。per_subject_loso.csv 供 T8 边界发现（错分被试）。")}
     (out / "feature_ablation_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
     print(f"\n[increment over time-only @ {main_mode}] " +

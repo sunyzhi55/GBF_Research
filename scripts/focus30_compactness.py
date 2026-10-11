@@ -13,7 +13,9 @@ feature subset:
   * compactness vs RANDOM labels (permutation): is the separation real?
 
 Also directly answers T6 (D_alert decomposition) by reporting compactness for
-d_alert_abs vs d_alert_norm separately.
+d_alert_abs vs d_alert_norm separately, and per-feature attribution baselines
+(sigma / iqr / theta / k / LF_frac / MF_frac each alone: 1-D Fisher, silhouette
+and LOSO-centroid) — which single feature is compact on its own.
 
 Input  : --features operator_features_n19.csv (from focus30_operator_build.py)
 Outputs: compactness_metrics.csv, compactness_loso_per_subject.csv,
@@ -46,7 +48,19 @@ SUBSETS = {
     "d_alert_abs": ["d_alert_abs"],
     "d_alert_norm": ["d_alert_norm"],
     "all": ["time", "freq_abs", "freq_frac", "d_alert"],
+    # per-feature attribution baselines (raw column names): 1-D Fisher / silhouette /
+    # LOSO-centroid per SINGLE feature — which feature is compact on its own?
+    "sigma": ["sigma"],
+    "iqr": ["iqr"],
+    "theta": ["theta"],
+    "k": ["k"],
+    "LF_frac": ["LF_frac"],
+    "MF_frac": ["MF_frac"],
 }
+
+# Subsets whose values are RAW feature-table column names (not FEATURE_GROUPS keys).
+RAW_COL_SUBSETS = {"d_alert_abs", "d_alert_norm",
+                   "sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"}
 
 
 def parse_args() -> argparse.Namespace:
@@ -82,9 +96,9 @@ def main() -> None:
         if sub.empty:
             continue
         for subset_name, groups in SUBSETS.items():
-            # allow single-column subsets (d_alert_abs / d_alert_norm)
-            if subset_name in ("d_alert_abs", "d_alert_norm"):
-                cols = [subset_name] if subset_name in sub.columns else []
+            # raw-column subsets (singles / d_alert variants) vs FEATURE_GROUPS keys
+            if subset_name in RAW_COL_SUBSETS:
+                cols = [c for c in groups if c in sub.columns]
             else:
                 cols = fo.feature_columns(sub, groups)
             cols = [c for c in cols if c in sub.columns]

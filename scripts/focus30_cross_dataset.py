@@ -15,7 +15,9 @@ Caveats (written into the boundary doc): short trials -> coarse frequency
 resolution; GAIPAT fps may differ (set --fps); construct is distraction (not
 fatigue-induced low focus); units are cm. The TIME-DOMAIN operator (σ/IQR/θ,
 fps-independent, strongest in the FatigueGuard ablation) is the primary
-transfer claim; frequency/D_alert are secondary.
+transfer claim; frequency/D_alert are secondary. A per-feature attribution
+mirror of the FatigueGuard ablation (sigma / iqr / theta / k / LF_frac /
+MF_frac each alone) is included: which single feature carries the transfer?
 
 Input  : --gaipat-root <GAIPAT_Data>
 Outputs: gaipat_operator_features.csv, gaipat_loso.csv, gaipat_compactness.csv,
@@ -137,9 +139,15 @@ def main() -> None:
     s = feat["subject_id"].to_numpy()
     loso_rows, comp_rows = [], []
     subsets = {"time": ["time"], "d_alert_abs": ["d_alert_abs"], "d_alert_norm": ["d_alert_norm"],
-               "all": ["time", "freq_abs", "freq_frac", "d_alert"]}
+               "all": ["time", "freq_abs", "freq_frac", "d_alert"],
+               # per-feature attribution baselines — mirror of the FatigueGuard ablation (T3):
+               # which single feature carries the CROSS-DATASET transfer?
+               "sigma": ["sigma"], "iqr": ["iqr"], "theta": ["theta"], "k": ["k"],
+               "LF_frac": ["LF_frac"], "MF_frac": ["MF_frac"]}
+    raw_col_subsets = {"d_alert_abs", "d_alert_norm", "sigma", "iqr", "theta", "k",
+                       "LF_frac", "MF_frac"}
     for name, groups in subsets.items():
-        cols = [c for c in groups if c in feat.columns] if name in ("d_alert_abs", "d_alert_norm") \
+        cols = [c for c in groups if c in feat.columns] if name in raw_col_subsets \
             else fo.feature_columns(feat, groups)
         cols = [c for c in cols if c in feat.columns]
         if not cols:
@@ -173,6 +181,8 @@ def main() -> None:
              "## 结果", ""]
     for r in loso_rows:
         lines.append(f"- {r['subset']}: LOSO 跨对象分类 {r['accuracy']*100:.1f}%（随机 50%，{r['n_folds']} 被试）")
+    lines.append("- 单特征行（sigma/iqr/theta/k/LF_frac/MF_frac）为特征归因基线（描述性，"
+                 "与 FatigueGuard 消融 T3 的单特征基线对照阅读，未做多重比较校正）。")
     lines += ["", "## 边界与态度", "",
               f"- 时域算子（σ/IQR/θ，与 fps 无关、FatigueGuard 消融中最强）跨数据集 LOSO = {time_acc*100:.1f}%。",
               "- 约束：GAIPAT 试次短（频域分辨率粗）、fps 可能不同、构念为分心而非疲劳性低专注、单位 cm；频域/D_alert 迁移性需保守解读。",

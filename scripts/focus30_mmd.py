@@ -17,6 +17,7 @@ Representations compared (the "MMD 指标对比"):
   FROM THE OPERATOR FEATURE TABLE (per-window):
     gbf_core      [sigma, iqr]              PRIMARY — commensurate empirical pair
     gbf_time      [sigma, iqr, theta, k]    full time-domain (sensitivity)
+    sigma / iqr / theta / k                 single-feature attribution baselines
     d_alert_abs / d_alert_norm / norm_spectral / all
   FROM THE RAW JSONL (per-window, via analysis.focus_raw):
     deviation     [mean, std] of the gaze-target DEVIATION DISTANCE — GBF's own
@@ -61,10 +62,15 @@ REPRESENTATIONS: dict[str, list[str]] = {
     "d_alert_abs": ["d_alert_abs"],
     "d_alert_norm": ["d_alert_norm"],
     "norm_spectral": ["LF_frac", "MF_frac"],      # excluded normalised spectral shape
+    # per-feature attribution baselines (single feature alone): who drives gbf_core?
+    "sigma": ["sigma"],
+    "iqr": ["iqr"],
+    "theta": ["theta"],
+    "k": ["k"],
 }
 RAW_REPS = ("deviation", "facial")               # computed from raw JSONL
-REP_ORDER = ["deviation", "gbf_core", "gbf_time", "d_alert_abs", "d_alert_norm",
-             "norm_spectral", "facial", "all"]
+REP_ORDER = ["deviation", "gbf_core", "gbf_time", "sigma", "iqr", "theta", "k",
+             "d_alert_abs", "d_alert_norm", "norm_spectral", "facial", "all"]
 
 
 def parse_args() -> argparse.Namespace:
