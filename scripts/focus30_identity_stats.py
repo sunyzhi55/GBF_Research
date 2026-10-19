@@ -40,6 +40,7 @@ sys.path.insert(0, str(_project_root))
 sys.path.insert(0, str(_project_root / "src"))
 
 from analysis.focus_stats import apply_correction, mixedlm_condition_effect  # noqa: E402
+from data.io import load_included_subjects  # noqa: E402
 
 ALERT, FATIGUE = "alert", "fatigue"
 TIME_METRICS = {"sigma": "std_dev", "iqr": "iqr", "theta": "theta_hat"}
@@ -52,6 +53,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--focus-dir", type=str, default="outputs/focus30")
     p.add_argument("--dann-dir", type=str, default=None, help="dir with dann_results.csv (optional)")
     p.add_argument("--output-dir", type=str, default="outputs/focus30/identity")
+    p.add_argument("--include-subjects", type=str, default=None,
+                   help="included_subjects.csv (n=19 main-analysis gate)")
     p.add_argument("--task-modes", type=str, nargs="*", default=["all", "easy", "hard"])
     p.add_argument("--alpha", type=float, default=0.05)
     p.add_argument("--seed", type=int, default=42)
@@ -103,6 +106,13 @@ def main() -> None:
     if not gpath.exists():
         raise SystemExit(f"missing {gpath}; run extract_gamma_params.py first")
     gamma = pd.read_csv(gpath, dtype={"subject_id": str})
+    ids = load_included_subjects(args.include_subjects)
+    if args.include_subjects and ids is None:
+        print(f"[warn] --include-subjects {args.include_subjects} unusable — using full sample")
+    if ids is not None:
+        before = gamma["subject_id"].nunique()
+        gamma = gamma[gamma["subject_id"].astype(str).str.zfill(2).isin(ids)]
+        print(f"Subject inclusion: {before} -> {gamma['subject_id'].nunique()} subjects (n=19 gate)")
 
     # ---- §12.10 time-domain paired tests + mixed models ----
     paired_rows, mixed_rows = [], []

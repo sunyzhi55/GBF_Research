@@ -62,6 +62,29 @@ def filter_sequences_by_task(sequences: list[SequenceInfo], task_mode: str = "al
     return [seq for seq in sequences if seq.task_type == task_mode]
 
 
+def load_included_subjects(path: str | Path | None) -> set[str] | None:
+    """Subject ids of the main analysis (n=19), zero-padded to 2 digits.
+
+    ``included_subjects.csv`` from focus30_state_manipulation.py; honours an
+    ``included_in_main`` column when present. Returns None when no usable list is
+    given, so callers keep the full sample and warn instead of silently dropping
+    subjects.
+    """
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        return None
+    import pandas as pd
+
+    idf = pd.read_csv(p, dtype=str)
+    col = "id" if "id" in idf.columns else ("subject_id" if "subject_id" in idf.columns else idf.columns[0])
+    ids = idf[col].astype(str).str.zfill(2)
+    if "included_in_main" in idf.columns:
+        ids = ids[idf["included_in_main"].astype(str).str.lower().isin(["true", "1", "yes"])]
+    return set(ids.tolist())
+
+
 def iter_jsonl(path: str | Path) -> Iterable[dict[str, Any]]:
     with Path(path).open("r", encoding="utf-8") as handle:
         for line_no, line in enumerate(handle, start=1):

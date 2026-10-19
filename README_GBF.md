@@ -36,7 +36,7 @@
 
 ```
 ADF_Research/
-├── scripts/                     # ★ 活动 GBF 管线（14 个 focus30_*.py + 上游抽取 + 运行器）
+├── scripts/                     # ★ 活动 GBF 管线（15 个 focus30_*.py + 上游抽取 + 运行器）
 │   ├── extract_gamma_params.py         # 上游：JSONL → gamma_params_table.csv + frame_deviations.npz
 │   ├── focus30_state_manipulation.py   # 门槛：状态操纵检验 → included_subjects.csv (n=19)
 │   ├── focus30_operator_build.py       # 构建算子特征表 → operator_features_n19/n20.csv
@@ -56,7 +56,7 @@ ADF_Research/
 ├── src/
 │   ├── analysis/
 │   │   ├── focus_operator.py           # ★ 算子唯一真源：特征组/窗口/频域/d_alert
-│   │   ├── focus_compactness.py        # 紧致性纯函数（Fisher/轮廓/LOSO落簇/vs随机）
+│   │   ├── focus_compactness.py        # 紧致性纯函数（Fisher/轮廓/LOSO落簇/窗口级 vs 随机 + **被试级标签互换置换**）
 │   │   ├── focus_mmd.py                # ★ MMD 纯函数（intra/inter/separability）
 │   │   ├── focus_separability.py       # ★ 联合分离性纯函数（复用 stats_tests 椭圆/SR 数学）
 │   │   ├── focus_raw.py                # ★ 原始逐窗加载（偏差距离 + 面部阴性对照），MMD/分离性共用
@@ -75,7 +75,7 @@ ADF_Research/
 ├── docs/
 │   ├── focus_operator_spec.md          # 算子正式规范（1 页定义）
 │   └── reproducibility_checklist.md    # 可复现材料清单（含待补项）
-├── tests/                              # 活动测试：test_focus_{operator,freq,stats,mmd,separability} + features 等
+├── tests/                              # 活动测试：test_focus_{operator,freq,stats,mmd,separability,compactness} + features 等（93 passed）
 ├── outputs/                            # 结果产物（⓪ 抽取产物 + focus30_n19/ 各实验目录；完整对照见 §7）
 ├── supplementary/                      # ◇ 被证伪的频域机制材料（保留、不进主线；见 §8）
 ├── mock/                               # 开发用模拟数据生成器（本地无真数据时冒烟测试）
@@ -101,10 +101,10 @@ ADF_Research/
   - `freq_abs`：`abs_ULF/LF/MF/TOTAL/NOISE`（单窗周期图频带绝对功率）；
   - `freq_frac`：`LF_frac`、`MF_frac`（归一化谱形）；
   - `d_alert`：`d_alert_abs`、`d_alert_norm`（到最近高专注聚类中心的距离，abs/norm 拆解）；
-  - `dynamics`（可选）：`eye_vel_med`、`fixation_dur_med`、`switch_rate`。
+  - `dynamics`（**不进核心算子**，v1.0 定稿）：`eye_vel_med`、`fixation_dur_med`、`switch_rate`。实测眼速 dz=2.85、对 LOSO 增量 +8.4pp（⑫），但依赖逐帧速度阈值解析、阈值的敏感性尚未闭合，故**只作为"算子外增量证据"在补充材料报告**，不写入算子定义、不进 ③④⑤⑥⑭ 的特征表。
 - **跨对象机制**：LOSO（留一被试），测试被试仅用自身几何校准，**不用**专注标签。
 - **核心特征锁定**：σ、IQR（主）+ θ（支持）+ k（辅助）。
-- **明确排除**：归一化谱形（`LF_frac/MF_frac`）、`d_alert_norm`（LOSO≈随机，无独立跨对象信息）。
+- **明确排除**：归一化谱形（`LF_frac/MF_frac`）、`d_alert_norm`（LOSO≈随机，无独立跨对象信息）。单特征消融（③④⑬，覆盖全部 13 个可用特征）与后向删除（`all_minus_<组>`）给出逐项证据：去掉时域整组 LOSO −6.7pp，去掉频域/D_alert 整组 ≤0.3pp。
 - **`d_alert_abs`**：可作辅助标量，但**等价于整体幅度**，不声称独立增量。
 
 > **方法学一致性说明**：σ、IQR 是直接由窗内样本计算的**经验分布统计量**；θ、k 是 **Gamma 分布 MLE 拟合参数**。二者估计方法不同源，**不宜**放进同一个联合统计量（如 2D 联合椭圆）。因此涉及"联合可视化"的分析默认只用同族的 `[σ, IQR]`；θ/k 作为敏感性选项单列。
@@ -152,14 +152,15 @@ eye_metrics_by_condition.csv ───────────┼──focus30_s
 | ⑥ | 置换检验（方向修正） | `focus30_permutation.py` | `focus30_n19/permutation/` | 排除时间伪迹 | 混合（被试内置换 → 被试级推断） |
 | ⑦ | 边界发现·逐样本失效 | `focus30_boundary.py` | `focus30_n19/boundary/` | 诚实边界声明 | **被试级** |
 | ⑧ | 头动/眨眼伪迹控制 | `focus30_artifact_control.py` | `focus30_n19/artifact_control/` | 排除伪迹解释 | **被试级** |
-| ⑨ | 非注视阴性对照（单独运行） | `focus30_nongaze_control.py` | `focus30_n19/nongaze/` | 通道特异性 | 混合（窗级特征、条件/被试级检验） |
-| ⑩ | 身份混淆统计（单独运行） | `focus30_identity_stats.py` | `focus30_n19/identity/` | 指纹≠身份 | **被试级** |
+| ⑨ | 非注视阴性对照 | `focus30_nongaze_control.py` | `focus30_n19/nongaze/` | 通道特异性 | 混合（窗级特征、条件/被试级检验） |
+| ⑩ | 身份混淆统计 | `focus30_identity_stats.py` | `focus30_n19/identity/` | 指纹≠身份 | **被试级** |
 | ⑪ | 时间进程 | `focus30_timecourse.py` | `focus30_n19/timecourse/` | 排除累积解释 | 混合（窗级斜率、被试级检验） |
 | ⑫ | 眼动动态 | `focus30_gaze_dynamics.py` | `focus30_n19/dynamics/` | 增量特征 | 混合（窗级特征+LOSO、被试级 dz） |
 | ⑬ | 跨数据集 GAIPAT | `focus30_cross_dataset.py` | `focus30_n19/cross_dataset/` | 外部效度 | 混合（同 ③） |
 | ⑭★ | 联合分离性（置信椭圆） | `focus30_separability.py` | `focus30_n19/separability/` | 主张1 可视化 + 通道特异性 | **被试级为主** + 窗口级附录 |
 
-> 运行顺序：⓪ → ① → （operator build）→ ③④⑥② → ⑦⑬ → ⑤⑭ → ⑧⑪⑫（⑨⑩ 单独运行）；一键跑除 ⑨⑩ 外全部：`focus30_operator_run_all.sh`（见 §6）。
+> 运行顺序：⓪ → ① → （operator build）→ ③④⑥② → ⑦⑬ → ⑤⑭ → ⑨⑩ → ⑧⑪⑫；`focus30_operator_run_all.sh` 一键跑全部（⑨⑩ 于 20261016 并入，失败只告警不中断）（见 §6）。
+> **样本口径**：除 ①（门槛，n=20 决策）、⑦（边界，含 13 号做附录画像）与 ⑧ 的全样本敏感性外，所有分析一律 `--include-subjects included_subjects.csv` 过 n=19 门槛——**包括读原始 JSONL 的通道**（⑤ 的 deviation/facial 表征、⑭ 的面板、⑨、⑩），否则会出现 19 人的 GBF 面板旁边摆 20 人的阴性对照。
 
 ### 5.2 逐实验说明（意义 / 流程 / 判读 / 输出文件逐一对应）
 
@@ -190,14 +191,14 @@ eye_metrics_by_condition.csv ───────────┼──focus30_s
 - **单元**：窗口级度量 + 条件级汇总（描述性，无跨被试推断）。
 - **意义**：证明"视频估计注视"这条**测量链**本身可重复（有效帧占比、分半信度），是所有下游特征的测量学前提。
 - **流程**：直接读 FatigueGuard JSONL → 每条件统计有效帧占比（confidence≥0.5 且注视/偏差有限）→ 对 σ/IQR/LF 按时间分半做分半信度 → 汇总。
-- **判读**：σ/IQR/LF 分半信度 ≥0.90 → 测量可重复。
+- **判读**：有效帧占比 19/19 = 1.00；分半信度**实测**（Pearson r）σ/IQR/LF = 0.889/0.861/0.894（all）、0.927/0.886/0.914（easy）、0.895/0.860/0.812（hard），Spearman-Brown 折算整长度为 0.94/0.93/0.94、0.96/0.94/0.95、0.94/0.92/0.90 → 测量可重复；**不要**写成"三指标全部 ≥0.90"，半卷 Pearson 里 IQR 与 hard 的 LF 未达 0.90。RMSE 为**校准后偏差的 RMS 代理**（中位 367.7 px，范围 192.7–889.7），不是眼动仪式留出校准 RMSE，`calib_rmse_is_proxy=true`；换算成视角需要屏幕几何参数（§10 待填）。
 - **输出**（`validity/`）：`validity_by_condition.csv`（各条件有效帧占比/置信度统计）、`split_half_reliability.csv`（σ/IQR/LF 分半信度）、`validity_summary.json`。
 
 #### ③ 可区分性·特征消融 + LOSO ｜ `focus30_feature_ablation.py` → `focus30_n19/ablation/`
 - **单元**：**混合**——窗级训练/预测，LOSO 折与泛化主张在被试级。
 - **意义**：核心主张"可区分性"的**主证据**，同时回答"哪些特征组真正携带跨对象信息"（特征归因）。
-- **流程**：读 `operator_features_n19.csv` → 对 8 个特征组（time / total_power / freq_abs / norm_spectral / d_alert_abs / d_alert_norm / d_alert / all）**+ 6 个单特征归因基线**（sigma / iqr / theta / k / LF_frac / MF_frac 各自单独）× 3 模式（all/easy/hard）分别训练**窗级线性 SVM**（C=1）→ **LOSO 19 折**（z-score 用训练折统计量，无泄漏）→ 汇总准确率 + 每折/每被试准确率（acc_high/acc_low）。
-- **判读**：time 83.7%、all 85.7% → 可区分成立；norm_spectral 56.8%、d_alert_norm 57.8% ≈ 随机 → 两组无独立跨对象信息（与 ⑤⑥ 互证）；单特征基线（描述性、未校正）直接检验"σ/IQR 为主、θ 支持、k 辅助"是否在单特征层面成立（σ 与 IQR 同为尺度统计量、预期接近；k/LF_frac/MF_frac 预期≈随机）。
+- **流程**：读 `operator_features_n19.csv` → 对 8 个特征组（time / total_power / freq_abs / norm_spectral / d_alert_abs / d_alert_norm / d_alert / all）× 3 模式（all/easy/hard）训练**窗级线性 SVM**（C=1）→ **LOSO 19 折**（z-score 用训练折统计量，无泄漏）→ 汇总准确率 + 每折/每被试准确率（acc_high/acc_low）。消融网格由 `focus_operator.ablation_subsets()` 自动补全：**表内每个可用特征单列**（13 个）+ **后向删除** `all_minus_<组>`，共 23 个 subset × 3 模式 = 69 行，与 ④⑬ 同口径。
+- **判读**（all 模式）：time 83.7%、all 85.7% → 可区分成立；norm_spectral 56.8%、d_alert_norm 57.8% ≈ 随机 → 两组无独立跨对象信息（与 ⑤⑥ 互证）。**单特征归因**（描述性、未校正）：σ 78.2% / IQR 69.0% / θ 63.1% / **k 53.1%≈随机** → "σ 主、IQR 次、θ 支持、k 仅辅助"在单特征层面成立；谱形 LF_frac 56.9% / MF_frac 56.7% ≈ 随机。**频带单特征**：abs_MF 77.2%、abs_TOTAL 75.0%、abs_NOISE 75.0%、abs_LF 67.6%、abs_ULF 59.4%——绝对功率≈整体幅度的代理（与已证伪的"频域重分配"一致，不构成频段特异信息）。**后向删除**：去掉 time 整组 LOSO −6.7pp（83.7→79.0 与全特征 85.7 比），去掉 freq_abs +0.1pp、freq_frac −0.3pp、d_alert −0.3pp → 三类辅助组去掉都不掉分。
 - **输出**（`ablation/`）：
   - `feature_ablation_loso.csv` — 各特征组×模式的 LOSO 准确率；
   - `per_subject_loso.csv` — 每被试逐折表现（**⑦ 边界发现的输入**）；
@@ -206,21 +207,21 @@ eye_metrics_by_condition.csv ───────────┼──focus30_s
 #### ④ 特征紧致性 ｜ `focus30_compactness.py` → `focus30_n19/compactness/`
 - **单元**：**窗口级**（Fisher/轮廓/LOSO 落簇/vs 随机均在窗口上；vs 随机的标签打乱也在窗级）。
 - **意义**：核心主张"紧致性"的**主证据**：同一状态不同对象的窗特征聚成紧簇、两态分离、且显著优于随机标签。
-- **流程**：读 operator 表 → 逐特征组 z-score → Fisher 比（类间距²/类内均方散布）、轮廓系数（按状态标签，采样 5000）、**LOSO 质心落簇**（留一被试建两态质心，held-out 被试每窗归最近质心：准确率 + margin）、vs 随机置换（打乱标签重算 Fisher，单尾 p）；另含**逐特征 1-D 紧致性基线**（sigma/iqr/theta/k/LF_frac/MF_frac 各自单独：1-D Fisher/轮廓/落簇——哪个特征自身最紧致）。
-- **判读**：Fisher/轮廓显著优于随机（p=0.001）、LOSO 落簇 >70% → 紧致成立；freq_frac 组最弱 → 与 ③ 互证；单特征基线定位"哪个单特征承载紧致性"（与 ③ 的单特征 LOSO 对照阅读）。
+- **流程**：读 operator 表 → 逐特征组 z-score → Fisher 比（类间距²/类内均方散布）、轮廓系数（按状态标签，采样 5000）、**LOSO 质心落簇**（留一被试建两态质心，held-out 被试每窗归最近质心：准确率 + margin）、**两种置换**：① 窗口级打乱标签（`fisher_p_vs_random`，描述性——窗内嵌套在被试里，属伪重复）；② **被试级整对标签互换**（`fisher_p_subject_swap`，配对设计的符号翻转，置换单元=被试，**这才是推断用的 p**）。消融网格与 ③ 同样自动补全：13 个单特征各算 1-D Fisher/轮廓/落簇 + 4 个 `all_minus_<组>`，共 22 subset × 3 模式。
+- **判读**：被试级置换 p ≤0.003（除 **k：p=0.076 不显著**、θ/LF_frac/MF_frac/freq_frac p≈0.002–0.003）、LOSO 落簇 all 76.5% / time 73.3% / sigma 76.9% → 紧致成立；freq_frac 落簇 57.2% 最弱 → 与 ③ 互证。**注意读法**：Fisher 的置换 p 只说明"状态标签确实携带几何信息"，近随机子集（LF_frac/d_alert_norm）也能拿到显著 p 而落簇只有 57%——**跨对象结论以落簇率与 ③ 的 LOSO 准确率为准，p 不作独立主张**。单特征紧致性排序 σ(2.12) > abs_MF(1.09) > abs_TOTAL(1.02) > d_alert_abs(0.98) > IQR(0.92) > … > k(0.047)，与 ③ 的单特征 LOSO 排序一致。
 - **输出**（`compactness/`）：`compactness_metrics.csv`（各特征组×模式全部紧致性指标）、`compactness_loso_per_subject.csv`（每被试落簇准确率）、`compactness_summary.json`。
 
 #### ⑤★ MMD 指标对比 ｜ `focus30_mmd.py` → `focus30_n19/mmd/`
 - **单元**：**混合**——MMD 度量在窗口分布上，推断（Wilcoxon/t）在被试级（19 对）。
 - **意义**：**分布层面**的度量（与 ③④ 的几何度量互补）：横向对比"GBF 特征 vs 其源信号（偏差距离）vs 面部阴性对照"——证明 GBF 特征比源信号更紧致可分、面部对照不可分。
 - **流程**：算子表表征（gbf_core=[σ,IQR] / gbf_time=[σ,IQR,θ,k] / **单特征基线 sigma / iqr / theta / k** / d_alert_abs / d_alert_norm / norm_spectral / all=13 维拼接）逐列 z-score → 每 (数据集×模式×表征) 一个 median-heuristic 带宽 → 每被试每状态：intra=MMD(该被试窗，同态其他被试窗 LOO)、inter=MMD(该被试窗，对状态 pooled)、sep=inter÷intra → 每状态配对 Wilcoxon + t；`--data-root/--gaipat-root` 追加**原始 JSONL 表征**（deviation=逐窗偏差距离 [mean,std]，即 GBF 源信号；facial=面部 140 维阴性对照）；GAIPAT 读其算子表。
-- **判读**：gbf_core sep≈3.1(FG)/3.5(GAIPAT)、inter>intra 95–97%、p<1e-4 → 分布置上成立；面部 sep≈1（不可分）；谱形/d_alert_norm 最低且 FG 不显著。
+- **判读**：gbf_core sep≈3.1(FG)/3.5(GAIPAT)、inter>intra 95–97%、p<1e-4 → 分布置上成立；面部 sep≈1（不可分）；谱形/d_alert_norm 最低且 FG 不显著。**⚠ deviation/facial 两表征的现有数字是 n=20 产物**（原始 JSONL 通道未过门槛），加 `--include-subjects` 后须在服务器重跑替换；结论方向不变。
 - **输出**（`mmd/`）：
   - `mmd_per_subject.csv` — 每被试×状态×表征的 intra/inter/sep；
   - `mmd_summary.csv` — 各 (dataset, mode, representation, state) 汇总（**每表征两行：high_focus / low_focus**，日志只打印 low_focus 行）；
   - `mmd_summary.json` — 配置与 headline（all 模式 low_focus）；
   - `mmd_separability_bars.{png,pdf}` — 各表征 sep 对比条形图。
-- **注意**：deviation/facial 两组行**需要传 `--data-root/--gaipat-root`**，缺省时 CSV 中不存在。
+- **注意**：deviation/facial 两组行**需要传 `--data-root/--gaipat-root`**，缺省时 CSV 中不存在；这两条原始 JSONL 通道同样过 `--include-subjects`（n=19），否则会出现 19 人 GBF 面板旁摆 20 人阴性对照（13 号只在门槛/边界里作为 n=20 设计出现）。
 
 #### ⑥ 置换检验（方向修正）｜ `focus30_permutation.py` → `focus30_n19/permutation/`
 - **单元**：**混合 → 被试级**——被试内窗标签置换产生每被试 Δ；组级检验在被试级聚合。
@@ -239,21 +240,21 @@ eye_metrics_by_condition.csv ───────────┼──focus30_s
 #### ⑧ 头动/眨眼伪迹控制 ｜ `focus30_artifact_control.py` → `focus30_n19/artifact_control/`
 - **单元**：**被试级**（逐被试 Δ 相关与分半）。
 - **意义**：排除"σ 抬升是眨眼/头动伪迹"的替代解释。
-- **流程**：读眼动 CSV + n20 算子表 → 每被试 Δσ vs Δ眨眼率相关；按眨眼变化分半比较 Δσ 方向一致性。
-- **判读**：Δσ 与 Δ眨眼率≈无关；低眨眼半组 10/10 Δσ>0 → 非眨眼伪迹。
+- **流程**：读眼动 CSV + 算子表（**默认 n19 + `--include-subjects`**；不传门槛文件即为 n=20 全样本敏感性）→ 每被试 Δσ vs Δ眨眼率相关；按**每个**伪迹指标的变化量中位数分半，各自的低变化半组做符号检验（blink / perclos / closure 三行都进 `artifact_summary.json`，不再是手工补算）。
+- **判读**（n=19 重算）：Δσ 中位 +75.9 px、19/19 为正；Δσ vs Δ眨眼 ρ=−0.12 (p=0.62) 无关，vs ΔPERCLOS ρ=+0.47 (p=0.044)、vs Δ长闭眼 ρ=+0.65 (p=0.0026) 显著共变（如实报告：长闭眼本身是低专注的行为表现，与 σ 同源）；三个低伪迹变化半组均 **10/10 Δσ>0**（中位 +78.2/+69.1/+69.1 px，p=9.8e-04）→ 控制后效应仍在，**非眨眼伪迹**。
 - **输出**（`artifact_control/`）：`artifact_control.csv`（逐被试）、`artifact_summary.json`。
 
-#### ⑨ 非注视阴性对照（单独运行）｜ `focus30_nongaze_control.py` → `focus30_n19/nongaze/`
+#### ⑨ 非注视阴性对照 ｜ `focus30_nongaze_control.py` → `focus30_n19/nongaze/`（产物待服务器补跑）
 - **单元**：混合——窗级特征，检验在条件/被试级。
 - **意义**：通道特异性——**只用面部外观**（facial_landmark_35，不含任何注视/头姿字段）应无法区分状态；它与 ⑤⑭ 的面部面板互为补充（此实验做完整统计，⑤⑭ 是并排可视化）。
-- **流程**：读原始 JSONL → 逐窗面部特征 [mean,std] → 条件间 Δ + 窗级 LOSO + 多重比较校正。
-- **判读**：hard≈随机、easy 弱趋势 → 注视通道特异性成立。
+- **流程**：读原始 JSONL（**过 `--include-subjects` n=19 门槛**）→ 逐窗面部特征 [mean,std] → 条件间 Δ + 窗级 LOSO + 多重比较校正。
+- **判读**：hard≈随机、easy 弱趋势 → 注视通道特异性成立。**⚠ 仓库内暂无 `nongaze/` 产物**（旧一键脚本不含 ⑨，20261016 已并入）——这句结论在产物落库前**不得进论文**；当前可引用的通道特异性证据是 ⑭ 的面板实测与 ⑤ 的 facial 表征。
 - **输出**（`nongaze/`）：`nongaze_window_features.csv`、`nongaze_delta.csv`、`nongaze_loso.csv`、`nongaze_mc_correction.csv`、`nongaze_summary.json`。
 
-#### ⑩ 身份混淆统计（单独运行）｜ `focus30_identity_stats.py` → `focus30_n19/identity/`
+#### ⑩ 身份混淆统计 ｜ `focus30_identity_stats.py` → `focus30_n19/identity/`（产物待服务器补跑）
 - **单元**：**被试级**（混合模型的随机效应即被试）。
 - **意义**：量化"指纹≠身份"——状态效应是否被被试身份混淆（如实报告，不声称高度解耦）。
-- **流程**：读 `extraction/gamma_params_table.csv` → 时域逐被试配对统计 + 线性混合模型（statsmodels 缺失时回退被试内估计量）→ 可选读 `frequency/band_tests.csv` 做多重比较校正、可选读 legacy `dann_results.csv` 报 ID-Acc 基线（缺失即跳过）。
+- **流程**：读 `extraction/gamma_params_table.csv`（过 `--include-subjects` → n=19）→ 时域逐被试配对统计 + 线性混合模型（statsmodels 缺失时回退被试内估计量）→ 可选读 `frequency/band_tests.csv` 做多重比较校正、可选读 legacy `dann_results.csv` 报 ID-Acc 基线（缺失即跳过）。n=19 门槛下实测：σ paired p=3.8e-06、dz=3.01、19/19 同向；IQR p=3.8e-06、dz=2.06；θ p=3.8e-05、dz=1.33、18/19（θ 的例外被试与 ⑦ 的 04 号是否同一人，待 ⑩ 产物落库后核对）。
 - **输出**（`identity/`）：`time_domain_paired.csv`、`mixed_models.csv`、`id_acc_intake.csv`（可选）、`multiple_comparisons.csv`（可选）、`identity_summary.json`。
 
 #### ⑪ 时间进程 ｜ `focus30_timecourse.py` → `focus30_n19/timecourse/`
@@ -267,21 +268,21 @@ eye_metrics_by_condition.csv ───────────┼──focus30_s
 - **单元**：**混合**——窗级特征与 LOSO，效应量 dz 在被试级。
 - **意义**：动态特征（眼速/注视时长/切换率）的组间差异与对 LOSO 的独立增量（P1 增量实验）。
 - **流程**：读原始 JSONL 重建注视点 → 逐帧速度 → 逐窗动态特征 → 与 operator 表合并 → 组间比较 + "time vs time+dynamics" LOSO 增量。
-- **判读**：眼速 209→653 px/s（dz=2.85，↑19/19）、LOSO +8.4pp → 增量成立；注视时长/切换率待调阈值重测。
+- **判读**：眼速 209→653 px/s（dz=2.85，↑19/19）、LOSO +8.4pp → 增量成立；注视时长/切换率待调阈值重测。**定稿：`dynamics` 不并入算子 v1.0**（依赖逐帧速度阈值解析），本实验改作"算子外增量证据"进补充材料；核心算子保持无阈值的时域分布统计量（见 §4）。
 - **输出**（`dynamics/`）：`gaze_dynamics_features.csv`、`gaze_dynamics_tests.csv`、`gaze_dynamics_increment.json`。
 
 #### ⑬ 跨数据集 GAIPAT ｜ `focus30_cross_dataset.py` → `focus30_n19/cross_dataset/`
 - **单元**：**混合**（同 ③：窗级分类、被试级 LOSO 折）。
 - **意义**：外部效度——**同一算子/同一超参**换数据集（人群/任务/构念/单位全变）是否仍成立；不成立也不否定算子，只收窄边界。
-- **流程**：读 GAIPAT JSONL（`{subj}_{task}_{step}_{event}_{block}_{label}.jsonl`；label 1=专注→alert、0=分心→fatigue、2/3 丢弃）→ 逐试次 `deviation_cm` → 半窗 W=128/S=64 → 与 FatigueGuard 完全相同的特征定义（YAML bands/spec_band）→ LOSO + 紧致性，并镜像 ③ 的**单特征归因基线**（sigma/iqr/theta/k/LF_frac/MF_frac 各自单独——哪个单特征负责跨数据集迁移）→ 边界文档。
-- **判读**：时域 LOSO 84.3%（半窗）→ 94.7%（全窗）→ 跨数据集泛化成立；单特征行与 time 组对照阅读可定位迁移载体（描述性、未做多重比较校正）。
+- **流程**：读 GAIPAT JSONL（`{subj}_{task}_{step}_{event}_{block}_{label}.jsonl`；label 1=专注→alert、0=分心→fatigue、2/3 丢弃）→ 逐试次 `deviation_cm` → 半窗 W=128/S=64 → 与 FatigueGuard 完全相同的特征定义（YAML bands/spec_band）→ LOSO + 紧致性，消融网格用同一个 `ablation_subsets()` **补全到与 ③ 完全同口径**（全部可用特征的单特征 + `all_minus_<组>` 后向删除 + total_power/freq_abs/norm_spectral/d_alert 组行），紧致性同样带被试级标签互换 p → 边界文档。
+- **判读**：时域 LOSO 84.3%（半窗）→ 94.7%（全窗）→ 跨数据集泛化成立；单特征行与 time 组对照阅读可定位迁移载体（描述性、未做多重比较校正）。**⚠ 现有 `gaipat_loso.csv / gaipat_compactness.csv` 是补全前的产物**（只有 10 行），需在服务器带新代码重跑 ⑬ 后替换。
 - **输出**（`cross_dataset/`）：`gaipat_operator_features.csv`（⑤ 也读它）、`gaipat_loso.csv`、`gaipat_compactness.csv`、`cross_dataset_boundary.md`、`cross_dataset_summary.json`。
 
 #### ⑭★ 联合分离性（置信椭圆）｜ `focus30_separability.py` → `focus30_n19/separability/`
 - **单元**：**被试级为主**（点/椭圆/置换均在被试均值上）+ 窗口级附录（`unit=window`）。
 - **意义**：被试级指纹可分性的**直接可视化** + 通道特异性（并排面部阴性对照）。20261012 改版：主证据在被试级（与"跨对象"主张的量词一致，置换严格）。
 - **流程**：读 operator 表 → 特征轴取代码顶部全局变量 `GBF_FEATURES`（默认 `[sigma, iqr]`，同族经验统计量，不与 θ/k 混轴；不走命令行）→ 每被试-状态一个**均值点**（19/态，每被试等权）→ 95% 置信椭圆 / SR=D_between/mean(R) / 椭圆重叠（蒙特卡洛）/ **状态标签置换 p（置换对象为被试点）** → 可选 `--data-root` 加面部 pc1/pc2 对照面板 → `--modes`（默认 all/easy/hard）**每模式一张图**。
-- **判读**：被试级 SR=3.70(all)/3.04(easy)/4.32(hard)、overlap 15.8–27.5%、perm p=0.001 → 分离成立；**面部阴性对照实测** SR=0.16(all)/0.29(easy)/0.04(hard)、overlap 92–100%、perm p 全不显著 → 通道特异性成立。窗口级行（`unit=window`，SR≈1.39/重叠≈49%）仅作附录，**两单元数值不可比**（聚合缩小态内半径）。
+- **判读**：被试级 SR=3.70(all)/3.04(easy)/4.32(hard)、overlap 15.8–27.5%、perm p=0.001 → 分离成立；**面部阴性对照实测** SR=0.16(all)/0.29(easy)/0.04(hard)、overlap 92–100%、perm p 全不显著 → 通道特异性成立。**⚠ 这组面部数字是 n=20 产物**（面板未过门槛），现已加 `--include-subjects`，须在服务器重跑后替换；结论方向不变（SR ≪ GBF）。窗口级行（`unit=window`，SR≈1.39/重叠≈49%）仅作附录，**两单元数值不可比**（聚合缩小态内半径）。
 - **输出**（`separability/`）：
   - `separability_metrics.csv` — 每通道×模式×**unit**（subject 主证据 / window 附录）的全部指标；
   - `separability_summary.json` — 配置 + per_mode + 通道特异性（subject 级）；
@@ -304,29 +305,31 @@ python scripts/extract_gamma_params.py --data-root <JSONL_ROOT> \
     --output-dir outputs/core_experiment/extraction --seed 42
 ```
 
-**一键运行整条 GBF 管线**（①门槛 → 算子表 → ③④ → ⑥② → ⑦⑬ → ⑤⑭ → ⑫⑪⑧；不含 ⑨⑩）：
+**一键运行整条 GBF 管线**（①门槛 → 算子表 → ③④ → ⑥② → ⑦⑬ → ⑤⑭ → ⑨⑩ → ⑫⑪⑧；全部过 n=19 门槛）：
 ```bash
-bash scripts/focus30_operator_run_all.sh <JSONL_DATA_ROOT> <EYE_METRICS_CSV> <GAIPAT_ROOT> [OUT]
+bash scripts/focus30_operator_run_all.sh /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/hongmo_eye_metrics/eye_metrics_by_condition.csv /root/autodl-tmp/shenxy/XDU/Dataset/gaipat/20260723_GAIPAT 
 # 环境变量：RUN_EXTRACT=true 先跑⓪抽取；SKIP_CROSS=true 跳过⑬；EXTRACT=... 抽取产物目录
 ```
 
-**单独运行某个实验**（示例；⑨⑩ 只能单独运行）：
+**单独运行某个实验**（示例；⑨⑩ 已并入一键脚本，也可单独复跑）：
 ```bash
 python scripts/focus30_operator_build.py --results-dir outputs/core_experiment/extraction \
     --include-csv outputs/focus30_n19/state_manipulation/included_subjects.csv \
     --output-dir outputs/focus30_n19/operator
-python scripts/focus30_mmd.py --data-root <FG_JSONL> --gaipat-root <GAIPAT_JSONL>
+python scripts/focus30_mmd.py --data-root /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate --gaipat-root <GAIPAT_JSONL> \
+    --include-subjects outputs/focus30_n19/state_manipulation/included_subjects.csv
 #   算子特征表征默认读 operator_features_n19.csv + gaipat_operator_features.csv；
-#   --data-root/--gaipat-root 追加"偏差距离 + 面部阴性对照"表征（缺省则只跑算子表征）
-python scripts/focus30_separability.py --data-root <FG_JSONL>
+#   --data-root/--gaipat-root 追加"偏差距离 + 面部阴性对照"表征（缺省则只跑算子表征）；
+#   --include-subjects 同时过滤这两条原始 JSONL 通道，保证与 GBF 面板同为 n=19
+python scripts/focus30_separability.py --data-root /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate \
+    --include-subjects outputs/focus30_n19/state_manipulation/included_subjects.csv
 #   椭圆特征轴在脚本顶部全局变量 GBF_FEATURES 指定（默认 [sigma, iqr]，不走命令行）；
 #   --data-root 提供面部阴性对照面板（缺省则只画 GBF 面板）；
 #   --modes 默认 all/easy/hard，每模式一张图 separability_ellipses_{mode}.{png,pdf}；
 #   主证据（SR/椭圆/置换）在被试级均值点上计算；窗口级仅附录度量（unit=window），不画图
-python scripts/focus30_compactness.py
-python scripts/focus30_nongaze_control.py --data-root <FG_JSONL> --output-dir outputs/focus30_n19/nongaze
-python scripts/focus30_identity_stats.py --results-dir outputs/core_experiment/extraction \
-    --output-dir outputs/focus30_n19/identity
+python scripts/focus30_compactness.py    # 含全特征单特征消融 + 被试级标签互换置换 p
+python scripts/focus30_nongaze_control.py --data-root /root/autodl-tmp/shenxy/XDU/Dataset/l2cs_tf_preprocess/20260826_after_tf_calibrate --include-subjects outputs/focus30_n19/state_manipulation/included_subjects.csv --output-dir outputs/focus30_n19/nongaze
+python scripts/focus30_identity_stats.py --results-dir outputs/core_experiment/extraction --include-subjects outputs/focus30_n19/state_manipulation/included_subjects.csv --output-dir outputs/focus30_n19/identity
 ```
 
 **本地测试**（无需真数据）：
@@ -348,7 +351,7 @@ python -m pytest tests/ -q                # 活动单元测试（含 test_focus_
 | `facial_pca_window_features.csv` | 面部逐窗 PCA 特征 | ⑨/补充材料 |
 | `extraction_summary.json` | 抽取质量计数 | 人工核查 |
 
-### `outputs/focus30_n19/`（主分析产物；`focus30_operator_run_all.sh` 产出除 ⑨⑩ 外全部）
+### `outputs/focus30_n19/`（主分析产物；`focus30_operator_run_all.sh` 产出全部 ⓪–⑭）
 | 子目录 | 实验 | 文件 | 内容 |
 |---|---|---|---|
 | `state_manipulation/` | ① | `per_subject_pass.csv` | 每被试各客观指标通过情况（⑦ 读） |
@@ -393,8 +396,8 @@ python -m pytest tests/ -q                # 活动单元测试（含 test_focus_
 | | | `figures/fig_timecourse_trajectory.{pdf,png}` | 中位轨迹图 |
 | `artifact_control/` | ⑧ | `artifact_control.csv` | 逐被试 Δσ vs Δ眨眼 |
 | | | `artifact_summary.json` | 汇总 |
-| `identity/` | ⑩（单独运行） | `time_domain_paired.csv`、`mixed_models.csv`、`id_acc_intake.csv`*、`multiple_comparisons.csv`*、`identity_summary.json` | 身份混淆统计（* 可选输入存在时才生成） |
-| `nongaze/` | ⑨（单独运行） | `nongaze_window_features.csv`、`nongaze_delta.csv`、`nongaze_loso.csv`、`nongaze_mc_correction.csv`、`nongaze_summary.json` | 非注视阴性对照全套 |
+| `identity/` | ⑩ | `time_domain_paired.csv`、`mixed_models.csv`、`id_acc_intake.csv`*、`multiple_comparisons.csv`*、`identity_summary.json` | 身份混淆统计（* 可选输入存在时才生成） |
+| `nongaze/` | ⑨ | `nongaze_window_features.csv`、`nongaze_delta.csv`、`nongaze_loso.csv`、`nongaze_mc_correction.csv`、`nongaze_summary.json` | 非注视阴性对照全套 |
 
 > 补充材料的输出目录（`frequency/`、`self_anchor/` 等）见 §8，不属主线证据链。
 
@@ -424,7 +427,7 @@ python -m pytest tests/ -q                # 活动单元测试（含 test_focus_
 
 投稿前**必须补齐、不得虚构**：IRB 编号、数据公开仓库 URL、分析代码 URL、摄像头型号、真实文献条目。当前为占位待补状态。
 
-**统计口径**：主分析统一 **n=19**（13 号状态操纵未过 → 附录单列），全样本 n=20 作敏感性另报；正文不得混用 20/20 与 19/19。
+**统计口径**：主分析统一 **n=19**（排除状态操纵未过的 13 号；13 号只在附录单列），全样本 n=20 作敏感性另报；正文不得混用 20/20 与 19/19。**过门槛的方式是统一传 `--include-subjects included_subjects.csv`**——读原始 JSONL 的通道（⑤ deviation/facial、⑭ 面部面板、⑨、⑩）也必须过，否则同一张图里 GBF 面板 19 人、阴性对照 20 人。**仍为 n=20 的只有两处设计使然**：① 状态操纵门槛（用全样本决定谁进主分析）、⑦ 边界画像（13 号必须出现在失效个案表里）。
 
 ---
 
@@ -437,4 +440,4 @@ python -m pytest tests/ -q                # 活动单元测试（含 test_focus_
 
 ## 12. 一句话总结
 
-GBF 是一个从注视轨迹提取窗口级 σ/IQR/θ 特征的**跨对象专注算子**：在 FatigueGuard（n=19）上**可区分**（LOSO 84–86%；被试级椭圆 SR 3.0–4.3、置换 p=0.001）、**紧致**（Fisher/轮廓/MMD separability 显著优于随机）、**稳定**（置换 19/19、跨难度/K/窗长一致）、**边界很窄**（仅 04/13 失效），并在 GAIPAT（62 人，跨人群/任务/单位）**泛化成立**（时域 LOSO 94.7%）；核心特征为时域 σ/IQR/θ（+ 眼动速度增量），频域谱形与 d_alert_norm 无独立跨对象信息（原频域重分配假说已证伪）。
+GBF 是一个从注视轨迹提取窗口级 σ/IQR/θ 特征的**跨对象专注算子**：在 FatigueGuard（n=19）上**可区分**（LOSO 84–86%；被试级椭圆 SR 3.0–4.3、置换 p=0.001）、**紧致**（Fisher 在被试级标签互换下 p≤0.003，仅 k 例外 p=0.076；LOSO 落簇 73–77%；MMD separability 显著）、**稳定**（置换 19/19、跨难度/K/窗长一致）、**边界很窄**（仅 04/13 失效），并在 GAIPAT（62 人，跨人群/任务/单位）**泛化成立**（时域 LOSO 94.7%）；核心特征为时域 σ/IQR（主）+ θ（支持）+ k（辅助，单特征近随机），频域谱形与 d_alert_norm 无独立跨对象信息（原频域重分配假说已证伪），眼动速度作为**算子外增量证据**报告（不并入算子定义）。

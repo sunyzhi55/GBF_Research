@@ -312,3 +312,44 @@ def feature_columns(feat: pd.DataFrame, groups: list[str]) -> list[str]:
 
 def available_groups(feat: pd.DataFrame) -> list[str]:
     return [g for g in FEATURE_GROUPS if any(c in feat.columns for c in FEATURE_GROUPS[g])]
+
+
+def all_feature_columns(feat: pd.DataFrame) -> list[str]:
+    """Every operator feature column present in the table, in FEATURE_GROUPS order."""
+    return feature_columns(feat, list(FEATURE_GROUPS))
+
+
+def resolve_subsets(feat: pd.DataFrame, subsets: dict[str, list[str]],
+                    raw_keys: frozenset[str] = frozenset()) -> dict[str, list[str]]:
+    """Subset specs -> explicit column lists. Names in ``raw_keys`` already name
+    feature-table columns; every other value is read as a list of group keys."""
+    resolved: dict[str, list[str]] = {}
+    for name, specs in subsets.items():
+        cols = [c for c in specs if c in feat.columns] if name in raw_keys \
+            else feature_columns(feat, specs)
+        cols = [c for c in cols if c in feat.columns]
+        if cols:
+            resolved[name] = cols
+    return resolved
+
+
+def ablation_subsets(feat: pd.DataFrame, base: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Complete an ablation grid so NO available feature is left untested.
+
+    ``base`` values must already be resolved column lists (each script keeps its own
+    subset naming). Appended automatically: one subset per available feature
+    (single-feature attribution) and one leave-one-group-out subset per feature
+    group present in the table (backward elimination). Shared by the FatigueGuard
+    ablation/compactness and the GAIPAT cross-dataset scripts so the three grids
+    stay identical in scope.
+    """
+    out = {name: list(cols) for name, cols in base.items() if cols}
+    available = all_feature_columns(feat)
+    for col in available:
+        out.setdefault(col, [col])
+    for group, group_cols in FEATURE_GROUPS.items():
+        dropped = set(group_cols) & set(available)
+        keep = [c for c in available if c not in dropped]
+        if dropped and keep and keep != available:
+            out[f"all_minus_{group}"] = keep
+    return out

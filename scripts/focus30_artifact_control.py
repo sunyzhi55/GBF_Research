@@ -13,7 +13,9 @@ Approach (subject level, the correct unit):
   3. Sensitivity: among the LOW-artifact-change half (Δblink below median), is
      Δσ still positive? (sign test). If yes, the effect survives artifact control.
 
-Input  : --eye-csv eye_metrics_by_condition.csv ; --features operator_features_n20.csv
+Input  : --eye-csv eye_metrics_by_condition.csv ; --features operator_features_n19.csv
+         --include-subjects included_subjects.csv (n=19 gate; pass the n20 table
+         without it for the full-sample sensitivity run)
 Outputs: artifact_control.csv, artifact_summary.json
 """
 
@@ -34,6 +36,7 @@ sys.path.insert(0, str(_project_root))
 sys.path.insert(0, str(_project_root / "src"))
 
 from analysis import focus_operator as fo  # noqa: E402
+from data.io import load_included_subjects  # noqa: E402
 
 ARTIFACTS = {
     "blink_rate_ge100ms_per_min": "delta_blink",
@@ -45,7 +48,9 @@ ARTIFACTS = {
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="T11 head-movement/blink artifact control")
     p.add_argument("--eye-csv", type=str, required=True)
-    p.add_argument("--features", type=str, default="outputs/focus30_n19/operator/operator_features_n20.csv")
+    p.add_argument("--features", type=str, default="outputs/focus30_n19/operator/operator_features_n19.csv")
+    p.add_argument("--include-subjects", type=str, default=None,
+                   help="included_subjects.csv (n=19 main-analysis gate); omit for the n=20 sensitivity run")
     p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/artifact_control")
     p.add_argument("--sigma-col", type=str, default="sigma")
     return p.parse_args()
@@ -69,6 +74,13 @@ def main() -> None:
     if not eye_path.exists():
         raise SystemExit(f"missing eye CSV: {eye_path}")
     feat = pd.read_csv(args.features, dtype={"subject_id": str})
+    ids = load_included_subjects(args.include_subjects)
+    if args.include_subjects and ids is None:
+        print(f"[warn] --include-subjects {args.include_subjects} unusable — using full sample")
+    if ids is not None:
+        before = feat["subject_id"].nunique()
+        feat = feat[feat["subject_id"].astype(str).str.zfill(2).isin(ids)]
+        print(f"Subject inclusion: {before} -> {feat['subject_id'].nunique()} subjects (n=19 gate)")
     eye = load_eye(eye_path)
 
     # per (subject, task, state) sigma median from operator features
@@ -110,22 +122,25 @@ def main() -> None:
             rho, p = sps.spearmanr(x[m], dσ[m])
             summary["correlations"][art] = {"spearman_rho": float(rho), "p": float(p), "n": int(m.sum())}
             print(f"  Spearman Δσ vs {art}: rho={rho:+.3f} p={p:.3g} (n={int(m.sum())})")
-    # sensitivity: low-artifact-change half
-    if "delta_blink" in df.columns:
-        x = df["delta_blink"].to_numpy(float)
+    # sensitivity: within the LOW-artifact-change half of each artifact
+    for art in ARTIFACTS.values():
+        if art not in df.columns:
+            continue
+        x = df[art].to_numpy(float)
         m = np.isfinite(x) & np.isfinite(dσ)
-        if m.sum() >= 6:
-            thr = np.median(x[m])
-            low = m & (x <= thr)
-            n_pos = int(np.nansum(dσ[low] > 0)); n_low = int(np.isfinite(dσ[low]).sum())
-            try:
-                p_sign = float(sps.binomtest(n_pos, n_low, 0.5, alternative="greater").pvalue)
-            except Exception:
-                p_sign = float("nan")
-            summary["sensitivity"] = {"low_blink_change_half": {"n": n_low, "n_delta_sigma_positive": n_pos,
-                                                                "median_delta_sigma": float(np.nanmedian(dσ[low])),
-                                                                "binom_p_greater": float(p_sign)}}
-            print(f"  [low-Δblink half] Δσ>0 in {n_pos}/{n_low} (median Δσ {np.nanmedian(dσ[low]):+.2f}, binom p={p_sign:.3g})")
+        if m.sum() < 6:
+            continue
+        thr = np.median(x[m])
+        low = m & (x <= thr)
+        n_pos = int(np.nansum(dσ[low] > 0)); n_low = int(np.isfinite(dσ[low]).sum())
+        try:
+            p_sign = float(sps.binomtest(n_pos, n_low, 0.5, alternative="greater").pvalue)
+        except Exception:
+            p_sign = float("nan")
+        summary["sensitivity"][art] = {"n": n_low, "n_delta_sigma_positive": n_pos,
+                                       "median_delta_sigma": float(np.nanmedian(dσ[low])),
+                                       "binom_p_greater": float(p_sign)}
+        print(f"  [low-{art} half] Δσ>0 in {n_pos}/{n_low} (median Δσ {np.nanmedian(dσ[low]):+.2f}, binom p={p_sign:.3g})")
 
     summary["note"] = ("若 Δσ 与各 Δartifact 相关弱/不显著，且低伪迹变化子集内 Δσ 仍多为正，"
                        "则头动/眨眼不能完全解释注视失稳（替代解释排除）。valid_ratio≈1 时无低有效帧片段可剔除，"

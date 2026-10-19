@@ -16,9 +16,14 @@ Subsets (advisor's ablation list):
   d_alert_norm  normalised-shape D_alert  (T6)
   d_alert       both D_alert variants
   all           everything combined
-Per-feature attribution baselines (single feature alone):
-  sigma / iqr / theta / k / LF_frac / MF_frac
-  — does "σ/IQR 为主、θ 支持、k 辅助" hold at SINGLE-feature level?
+
+Completed automatically by ``focus_operator.ablation_subsets`` so no available
+feature is left untested:
+  * one subset per feature column present in the table (single-feature
+    attribution: σ/IQR/θ/k, abs_ULF/LF/MF/TOTAL/NOISE, LF_frac/MF_frac,
+    d_alert_abs/norm) — does "σ/IQR 为主、θ 支持、k 辅助" hold at single-feature level?
+  * leave-one-group-out subsets (``all_minus_<group>``) — the backward view: how
+    much does removing a whole group cost?
 
 Input  : --features operator_features_n19.csv
 Outputs: feature_ablation_loso.csv, per_subject_loso.csv, feature_ablation_summary.json
@@ -50,18 +55,13 @@ SUBSETS: dict[str, list[str]] = {
     "d_alert_norm": ["d_alert_norm"],
     "d_alert": ["d_alert"],
     "all": ["time", "freq_abs", "freq_frac", "d_alert"],
-    # per-feature attribution baselines (raw column names; single feature alone)
-    "sigma": ["sigma"],
-    "iqr": ["iqr"],
-    "theta": ["theta"],
-    "k": ["k"],
-    "LF_frac": ["LF_frac"],
-    "MF_frac": ["MF_frac"],
 }
 
 # Subsets whose values are RAW feature-table column names (not FEATURE_GROUPS keys).
-RAW_COL_SUBSETS = {"total_power", "d_alert_abs", "d_alert_norm",
-                   "sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"}
+RAW_COL_SUBSETS = {"total_power", "d_alert_abs", "d_alert_norm"}
+
+# Single-feature rows and all_minus_* rows are appended per table by
+# fo.ablation_subsets(), so every available feature is ablated on its own.
 
 
 def parse_args() -> argparse.Namespace:
@@ -127,15 +127,8 @@ def main() -> None:
         sub = feat if mode in ("all", "both") else feat[feat.task_type == mode]
         if sub.empty:
             continue
-        for name, groups in SUBSETS.items():
-            # raw-column subsets (singles / d_alert / total_power) vs FEATURE_GROUPS keys
-            if name in RAW_COL_SUBSETS:
-                cols = [c for c in groups if c in sub.columns]
-            else:
-                cols = fo.feature_columns(sub, groups)
-            cols = [c for c in cols if c in sub.columns]
-            if not cols:
-                continue
+        subsets = fo.ablation_subsets(sub, fo.resolve_subsets(sub, SUBSETS, RAW_COL_SUBSETS))
+        for name, cols in subsets.items():
             d = sub.dropna(subset=cols)
             if len(d) < 20 or d["state"].nunique() < 2 or d["subject_id"].nunique() < 3:
                 continue
@@ -157,32 +150,51 @@ def main() -> None:
     if per_subject_rows:
         pd.DataFrame(per_subject_rows).to_csv(out / "per_subject_loso.csv", index=False, float_format="%.6g")
 
-    # increment of frequency/D_alert over time-only (main mode)
-    inc = {}
+    # increment of frequency/D_alert over time-only + backward elimination (main mode)
     main_mode = "all" if "all" in args.modes else args.modes[0]
-    base = ab[(ab["mode"] == main_mode) & (ab["subset"] == "time")]["accuracy"]
-    base_acc = float(base.iloc[0]) if len(base) else float("nan")
-    for name in ("total_power", "norm_spectral", "d_alert_abs", "d_alert_norm", "all"):
-        a = ab[(ab["mode"] == main_mode) & (ab["subset"] == name)]["accuracy"]
-        if len(a) and np.isfinite(base_acc):
-            inc[name] = {"accuracy": float(a.iloc[0]), "increment_over_time": float(a.iloc[0]) - base_acc}
-    # single-feature attribution accuracies (main mode) — descriptive, no correction
-    per_feature = {}
-    for name in ("sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"):
-        a = ab[(ab["mode"] == main_mode) & (ab["subset"] == name)]["accuracy"]
-        if len(a):
-            per_feature[name] = float(a.iloc[0])
+    mode_tab = ab[ab["mode"] == main_mode]
+
+    def acc_of(name: str) -> float:
+        a = mode_tab[mode_tab["subset"] == name]["accuracy"]
+        return float(a.iloc[0]) if len(a) else float("nan")
+
+    base_acc = acc_of("time")
+    full_acc = acc_of("all")
+    inc = {}
+    for name in ("total_power", "freq_abs", "norm_spectral", "d_alert_abs", "d_alert_norm", "d_alert", "all"):
+        a = acc_of(name)
+        if np.isfinite(a) and np.isfinite(base_acc):
+            inc[name] = {"accuracy": a, "increment_over_time": a - base_acc}
+    backward = {}
+    for name in mode_tab["subset"]:
+        if str(name).startswith("all_minus_"):
+            a = acc_of(name)
+            if np.isfinite(a) and np.isfinite(full_acc):
+                backward[str(name)] = {"accuracy": a, "cost_of_dropping_group": a - full_acc}
+    # single-feature attribution for EVERY available feature column (descriptive)
+    singles = set(fo.all_feature_columns(feat))
+    per_feature = {str(r["subset"]): float(r["accuracy"])
+                   for _, r in mode_tab.iterrows() if str(r["subset"]) in singles}
     summary = {"config": vars(args), "base_time_only_accuracy": base_acc,
+               "all_features_accuracy": full_acc,
                "increments": inc,
+               "backward_elimination": backward or None,
                "per_feature_accuracy": per_feature or None,
-               "note": ("特征消融：若仅 time(σ/IQR/θ) 即接近全特征准确率，则频域/D_alert 独立增量有限。"
+               "single_feature_coverage": sorted(singles),
+               "note": ("特征消融：若仅 time(σ/IQR/θ/k) 即接近全特征准确率，则频域/D_alert 独立增量有限。"
                         "d_alert_abs vs d_alert_norm 增量对比回答 T6（绝对版强、归一化谱形版弱=整体抖动包装）。"
-                        "per_feature_accuracy 为单特征归因基线（描述性，未做多重比较校正；"
-                        "组级结论仍以 time/all 为准）。per_subject_loso.csv 供 T8 边界发现（错分被试）。")}
+                        "per_feature_accuracy 覆盖表内全部可用特征的单特征消融；"
+                        "backward_elimination 给出去掉整组特征的代价（all − 该组）。"
+                        "单特征/后向行为描述性归因，未做多重比较校正；组级结论仍以 time/all 为准。"
+                        "per_subject_loso.csv 供 T8 边界发现（错分被试）。")}
     (out / "feature_ablation_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
     print(f"\n[increment over time-only @ {main_mode}] " +
           ", ".join(f"{k}:{v['increment_over_time']:+.3f}" for k, v in inc.items()))
+    if backward:
+        print(f"[cost of dropping a group @ {main_mode}] " +
+              ", ".join(f"{k.replace('all_minus_', '')}:{v['cost_of_dropping_group']:+.3f}"
+                        for k, v in backward.items()))
     print(f"Outputs written to: {out.resolve()}")
 
 

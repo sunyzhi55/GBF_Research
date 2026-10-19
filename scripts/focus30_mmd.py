@@ -31,6 +31,8 @@ from the window samples (same estimator family), unlike the Gamma-MLE
 
 Input  : --features        operator_features_n19.csv    (focus30_operator_build.py)
          --gaipat-features gaipat_operator_features.csv (focus30_cross_dataset.py)
+         --include-subjects included_subjects.csv        (n=19 gate; also filters the
+                         raw-JSONL deviation/facial windows, not just the table)
          --data-root       FatigueGuard JSONL (for deviation + facial reps; optional)
          --gaipat-root     GAIPAT JSONL       (for GAIPAT deviation rep; optional)
 Outputs: mmd_per_subject.csv, mmd_summary.csv, mmd_summary.json,
@@ -54,6 +56,7 @@ sys.path.insert(0, str(_project_root / "src"))
 
 from analysis import focus_mmd as fm  # noqa: E402
 from analysis import focus_operator as fo  # noqa: E402
+from data.io import load_included_subjects  # noqa: E402
 
 # representation name -> operator-table feature columns
 REPRESENTATIONS: dict[str, list[str]] = {
@@ -83,6 +86,9 @@ def parse_args() -> argparse.Namespace:
                    help="FatigueGuard JSONL root (enables deviation + facial reps)")
     p.add_argument("--gaipat-root", type=str, default=None,
                    help="GAIPAT JSONL root (enables GAIPAT deviation rep)")
+    p.add_argument("--include-subjects", type=str, default=None,
+                   help="included_subjects.csv (n=19 main-analysis gate); applied to the raw-JSONL "
+                        "representations too, so the negative control cannot sit on n=20 next to an n=19 GBF panel")
     p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/mmd")
     p.add_argument("--modes", type=str, nargs="*", default=["all", "easy", "hard"])
     p.add_argument("--representations", type=str, nargs="*",
@@ -229,6 +235,9 @@ def main() -> None:
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
     args = parse_args()
     out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
+    ids = load_included_subjects(args.include_subjects)
+    if args.include_subjects and ids is None:
+        print(f"[warn] --include-subjects {args.include_subjects} unusable — using full sample")
     rows: list[dict] = []
     summ: list[dict] = []
 
@@ -251,6 +260,13 @@ def main() -> None:
             meta, dev, face = fr.fg_raw_window_table(
                 root, args.window_size, args.stride, args.local_mean_size,
                 args.per_sample_norm, args.landmark_dim)
+            if ids is not None:
+                before = meta["subject_id"].nunique()
+                mask = meta["subject_id"].astype(str).str.zfill(2).isin(ids).to_numpy()
+                meta, dev = meta[mask].reset_index(drop=True), dev[mask]
+                if face is not None:
+                    face = face[mask]
+                print(f"  raw reps: {before} -> {meta['subject_id'].nunique()} subjects (n=19 gate)")
             print(f"  raw windows: {len(meta)} | deviation {dev.shape} | "
                   f"facial {'none' if face is None else face.shape}")
             r, s = run_raw_reps(meta, dev, face, "FatigueGuard", args.modes, args.representations, args.seed)

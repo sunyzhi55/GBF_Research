@@ -15,9 +15,12 @@ Caveats (written into the boundary doc): short trials -> coarse frequency
 resolution; GAIPAT fps may differ (set --fps); construct is distraction (not
 fatigue-induced low focus); units are cm. The TIME-DOMAIN operator (σ/IQR/θ,
 fps-independent, strongest in the FatigueGuard ablation) is the primary
-transfer claim; frequency/D_alert are secondary. A per-feature attribution
-mirror of the FatigueGuard ablation (sigma / iqr / theta / k / LF_frac /
-MF_frac each alone) is included: which single feature carries the transfer?
+transfer claim; frequency/D_alert are secondary. The ablation grid mirrors the
+FatigueGuard one exactly (focus_operator.ablation_subsets): declared feature
+groups, a single-feature run for EVERY available feature column, and
+leave-one-group-out rows — which single feature carries the transfer?
+Compactness carries both the window-level and the subject-level (label-swap)
+permutation p.
 
 Input  : --gaipat-root <GAIPAT_Data>
 Outputs: gaipat_operator_features.csv, gaipat_loso.csv, gaipat_compactness.csv,
@@ -138,20 +141,15 @@ def main() -> None:
     y = (feat["state"] == fo.FATIGUE).to_numpy(int)
     s = feat["subject_id"].to_numpy()
     loso_rows, comp_rows = [], []
-    subsets = {"time": ["time"], "d_alert_abs": ["d_alert_abs"], "d_alert_norm": ["d_alert_norm"],
-               "all": ["time", "freq_abs", "freq_frac", "d_alert"],
-               # per-feature attribution baselines — mirror of the FatigueGuard ablation (T3):
-               # which single feature carries the CROSS-DATASET transfer?
-               "sigma": ["sigma"], "iqr": ["iqr"], "theta": ["theta"], "k": ["k"],
-               "LF_frac": ["LF_frac"], "MF_frac": ["MF_frac"]}
-    raw_col_subsets = {"d_alert_abs", "d_alert_norm", "sigma", "iqr", "theta", "k",
-                       "LF_frac", "MF_frac"}
-    for name, groups in subsets.items():
-        cols = [c for c in groups if c in feat.columns] if name in raw_col_subsets \
-            else fo.feature_columns(feat, groups)
-        cols = [c for c in cols if c in feat.columns]
-        if not cols:
-            continue
+    declared = {"time": ["time"], "total_power": ["abs_TOTAL"], "freq_abs": ["freq_abs"],
+                "norm_spectral": ["freq_frac"], "d_alert_abs": ["d_alert_abs"],
+                "d_alert_norm": ["d_alert_norm"], "d_alert": ["d_alert"],
+                "all": ["time", "freq_abs", "freq_frac", "d_alert"]}
+    raw_keys = frozenset({"total_power", "d_alert_abs", "d_alert_norm"})
+    # same grid as FatigueGuard T3: declared groups + one subset per available
+    # feature (which single feature carries the transfer?) + leave-one-group-out
+    subsets = fo.ablation_subsets(feat, fo.resolve_subsets(feat, declared, raw_keys))
+    for name, cols in subsets.items():
         d = feat.dropna(subset=cols)
         if len(d) < 20 or d["state"].nunique() < 2 or d["subject_id"].nunique() < 3:
             continue
@@ -181,8 +179,9 @@ def main() -> None:
              "## 结果", ""]
     for r in loso_rows:
         lines.append(f"- {r['subset']}: LOSO 跨对象分类 {r['accuracy']*100:.1f}%（随机 50%，{r['n_folds']} 被试）")
-    lines.append("- 单特征行（sigma/iqr/theta/k/LF_frac/MF_frac）为特征归因基线（描述性，"
-                 "与 FatigueGuard 消融 T3 的单特征基线对照阅读，未做多重比较校正）。")
+    lines.append("- 单特征行覆盖表内全部可用特征（σ/IQR/θ/k、abs_ULF/LF/MF/TOTAL/NOISE、LF_frac/MF_frac、"
+                 "d_alert_abs/norm），all_minus_* 为后向删除（去掉整组特征的代价）；与 FatigueGuard 消融 T3 "
+                 "同口径对照阅读，属描述性归因，未做多重比较校正。")
     lines += ["", "## 边界与态度", "",
               f"- 时域算子（σ/IQR/θ，与 fps 无关、FatigueGuard 消融中最强）跨数据集 LOSO = {time_acc*100:.1f}%。",
               "- 约束：GAIPAT 试次短（频域分辨率粗）、fps 可能不同、构念为分心而非疲劳性低专注、单位 cm；频域/D_alert 迁移性需保守解读。",

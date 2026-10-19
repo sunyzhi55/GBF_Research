@@ -10,12 +10,17 @@ feature subset:
   * Fisher ratio (between^2 / within) and silhouette (state labels)
   * cross-subject compactness: LOSO nearest-centroid assignment accuracy
     (does a NEW subject's windows fall near the correct state cluster?)
-  * compactness vs RANDOM labels (permutation): is the separation real?
+  * compactness vs RANDOM labels (window-level permutation): descriptive
+  * compactness vs SUBJECT-SWAPPED labels (paired sign-flip at the subject level):
+    the inferential p, because the claim is about crossing subjects and windows
+    nest inside subjects (pseudo-replication)
 
 Also directly answers T6 (D_alert decomposition) by reporting compactness for
-d_alert_abs vs d_alert_norm separately, and per-feature attribution baselines
-(sigma / iqr / theta / k / LF_frac / MF_frac each alone: 1-D Fisher, silhouette
-and LOSO-centroid) — which single feature is compact on its own.
+d_alert_abs vs d_alert_norm separately, and — via
+``focus_operator.ablation_subsets`` — a 1-D compactness baseline for EVERY
+available feature column plus a leave-one-group-out row (``all_minus_<group>``):
+which single feature is compact on its own, and what does dropping a whole group
+cost?
 
 Input  : --features operator_features_n19.csv (from focus30_operator_build.py)
 Outputs: compactness_metrics.csv, compactness_loso_per_subject.csv,
@@ -48,19 +53,10 @@ SUBSETS = {
     "d_alert_abs": ["d_alert_abs"],
     "d_alert_norm": ["d_alert_norm"],
     "all": ["time", "freq_abs", "freq_frac", "d_alert"],
-    # per-feature attribution baselines (raw column names): 1-D Fisher / silhouette /
-    # LOSO-centroid per SINGLE feature — which feature is compact on its own?
-    "sigma": ["sigma"],
-    "iqr": ["iqr"],
-    "theta": ["theta"],
-    "k": ["k"],
-    "LF_frac": ["LF_frac"],
-    "MF_frac": ["MF_frac"],
 }
 
 # Subsets whose values are RAW feature-table column names (not FEATURE_GROUPS keys).
-RAW_COL_SUBSETS = {"d_alert_abs", "d_alert_norm",
-                   "sigma", "iqr", "theta", "k", "LF_frac", "MF_frac"}
+RAW_COL_SUBSETS = frozenset({"d_alert_abs", "d_alert_norm"})
 
 
 def parse_args() -> argparse.Namespace:
@@ -95,15 +91,8 @@ def main() -> None:
         sub = feat if mode in ("all", "both") else feat[feat.task_type == mode]
         if sub.empty:
             continue
-        for subset_name, groups in SUBSETS.items():
-            # raw-column subsets (singles / d_alert variants) vs FEATURE_GROUPS keys
-            if subset_name in RAW_COL_SUBSETS:
-                cols = [c for c in groups if c in sub.columns]
-            else:
-                cols = fo.feature_columns(sub, groups)
-            cols = [c for c in cols if c in sub.columns]
-            if not cols:
-                continue
+        subsets = fo.ablation_subsets(sub, fo.resolve_subsets(sub, SUBSETS, RAW_COL_SUBSETS))
+        for subset_name, cols in subsets.items():
             d = sub.dropna(subset=cols)
             if len(d) < 10 or d["state"].nunique() < 2:
                 continue
@@ -117,15 +106,17 @@ def main() -> None:
             for sj, acc in summ.get("loso_per_subject_accuracy", {}).items():
                 loso_rows.append({"mode": mode, "subset": subset_name, "subject_id": sj,
                                   "loso_centroid_accuracy": acc})
-            print(f"  [{mode:>4s} | {subset_name:>12s}] fisher={summ['fisher_ratio']:.3f} "
+            print(f"  [{mode:>4s} | {subset_name:>14s}] fisher={summ['fisher_ratio']:.3f} "
                   f"silhouette={summ['silhouette_state']:.3f} "
                   f"LOSO-centroid={summ.get('loso_centroid_accuracy', float('nan'))*100:.1f}% "
-                  f"vs-random p={summ['fisher_p_vs_random']:.4f}")
+                  f"p(window-swap)={summ['fisher_p_vs_random']:.4f} "
+                  f"p(subject-swap)={summ.get('fisher_p_subject_swap', float('nan')):.4f}")
 
     df = pd.DataFrame(rows)
     keep = ["mode", "subset", "n_features", "n_windows", "within_class_scatter",
             "between_class_distance", "fisher_ratio", "silhouette_state",
-            "loso_centroid_accuracy", "loso_mean_margin", "fisher_p_vs_random", "features"]
+            "loso_centroid_accuracy", "loso_mean_margin",
+            "fisher_p_vs_random", "fisher_p_subject_swap", "features"]
     df[[c for c in keep if c in df.columns]].to_csv(out / "compactness_metrics.csv", index=False, float_format="%.6g")
     if loso_rows:
         pd.DataFrame(loso_rows).to_csv(out / "compactness_loso_per_subject.csv", index=False, float_format="%.6g")
@@ -140,10 +131,14 @@ def main() -> None:
                 "fisher_ratio": float(r["fisher_ratio"]), "silhouette": float(r["silhouette_state"]),
                 "loso_centroid_accuracy": float(r.get("loso_centroid_accuracy", np.nan)),
                 "fisher_p_vs_random": float(r["fisher_p_vs_random"]),
+                "fisher_p_subject_swap": float(r["fisher_p_subject_swap"]),
             }
     summary = {"config": vars(args), "n_subjects": int(feat.subject_id.nunique()),
                "headline_all_mode": headline,
+               "single_feature_coverage": fo.all_feature_columns(feat),
                "note": ("紧致性=类内紧+类间分+跨对象落正确簇+优于随机标签。"
+                        "推断用 fisher_p_subject_swap（被试级整对标签互换，置换单元=被试）；"
+                        "fisher_p_vs_random 为窗口级打乱标签，存在伪重复，仅作描述。"
                         "d_alert_abs vs d_alert_norm 直接回答 T6：若 norm 版紧致性/区分性大幅下降，"
                         "说明 D_alert 主要是整体抖动包装。标准化用全样本统计量（描述性几何度量）。")}
     (out / "compactness_summary.json").write_text(

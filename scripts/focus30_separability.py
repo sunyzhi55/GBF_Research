@@ -35,6 +35,7 @@ small p) while the facial control does not.
 
 Input  : --features  operator_features_n19.csv  (focus30_operator_build.py)
          --data-root FatigueGuard JSONL         (for the facial control panel)
+         --include-subjects included_subjects.csv (n=19 gate for that panel)
 Outputs: separability_metrics.csv (unit column: subject / window),
          separability_summary.json,
          separability_ellipses_{mode}.{png,pdf}  (one figure per task mode)
@@ -58,6 +59,7 @@ sys.path.insert(0, str(_project_root / "src"))
 from analysis import focus_operator as fo  # noqa: E402
 from analysis import focus_raw as fr  # noqa: E402
 from analysis import focus_separability as fsep  # noqa: E402
+from data.io import load_included_subjects  # noqa: E402
 
 # ══════════════════════════════════════════════════════════════════════
 # 在此处直接指定用于"联合分离性"椭圆的两个 GBF 特征（不走命令行）。
@@ -81,6 +83,9 @@ def parse_args() -> argparse.Namespace:
                    default="outputs/focus30_n19/operator/operator_features_n19.csv")
     p.add_argument("--data-root", type=str, default=None,
                    help="FatigueGuard JSONL root (for the facial negative-control panel)")
+    p.add_argument("--include-subjects", type=str, default=None,
+                   help="included_subjects.csv (n=19 gate). The control panel reads raw JSONL, so without "
+                        "this it sits on 20 subjects next to the 19-subject GBF panel.")
     p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/separability")
     p.add_argument("--modes", type=str, nargs="*", default=list(DEFAULT_MODES),
                    help="task modes to analyse; one figure per mode")
@@ -309,6 +314,16 @@ def main() -> None:
             meta, _dev, face = fr.fg_raw_window_table(
                 root, args.window_size, args.stride, args.local_mean_size,
                 args.per_sample_norm, args.landmark_dim)
+            ids = load_included_subjects(args.include_subjects)
+            if args.include_subjects and ids is None:
+                print(f"[warn] --include-subjects {args.include_subjects} unusable — control panel on full sample")
+            if ids is not None:
+                mask = meta["subject_id"].astype(str).str.zfill(2).isin(ids).to_numpy()
+                print(f"  n=19 gate (control panel reads raw JSONL): {meta['subject_id'].nunique()} -> "
+                      f"{meta.loc[mask, 'subject_id'].nunique()} subjects, {int(mask.sum())} windows")
+                meta = meta[mask].reset_index(drop=True)
+                if face is not None:
+                    face = face[mask]
             if face is not None:
                 fmeta = fr.facial_pca_windows(face, meta, n_components=2, seed=args.seed)
                 print(f"Facial control: {len(fmeta)} windows -> pooled PCA pc1/pc2")

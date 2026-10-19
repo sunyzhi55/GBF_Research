@@ -60,17 +60,23 @@ echo "=== [5] MMD metric comparison (deviation / GBF / facial control; FG + GAIP
 python scripts/focus30_mmd.py --features "$FEAT" \
     --gaipat-features "$OUT/cross_dataset/gaipat_operator_features.csv" \
     --data-root "$DATA_ROOT" --gaipat-root "$GAIPAT_ROOT" \
-    --output-dir "$OUT/mmd"
+    --include-subjects "$INC" --output-dir "$OUT/mmd"
 
 echo "=== [6] joint separability (GBF confidence ellipse vs facial negative control) ==="
 python scripts/focus30_separability.py --features "$FEAT" --data-root "$DATA_ROOT" \
-    --output-dir "$OUT/separability"
+    --include-subjects "$INC" --output-dir "$OUT/separability"
+
+echo "=== [7] channel-specific negative control (T9) + identity confound stats (T9b) ==="
+python scripts/focus30_nongaze_control.py --data-root "$DATA_ROOT" --include-subjects "$INC" --output-dir "$OUT/nongaze" || echo "  [warn] nongaze control failed"
+python scripts/focus30_identity_stats.py --results-dir "$EXTRACT" --include-subjects "$INC" --output-dir "$OUT/identity" || echo "  [warn] identity stats failed"
 
 echo "=== [P1] gaze dynamics (T12) + timecourse (T13) + artifact control (T11) ==="
 python scripts/focus30_gaze_dynamics.py   --data-root "$DATA_ROOT" --features "$FEAT" --include-subjects "$INC" --output-dir "$OUT/dynamics" || echo "  [warn] dynamics failed (gaze fields?)"
 python scripts/focus30_timecourse.py      --results-dir "$EXTRACT" --include-subjects "$INC" --output-dir "$OUT/timecourse"
-python scripts/focus30_artifact_control.py --eye-csv "$EYE_CSV" --features "$FEAT20" --output-dir "$OUT/artifact_control" || echo "  [warn] artifact control failed"
+python scripts/focus30_artifact_control.py --eye-csv "$EYE_CSV" --features "$FEAT" --include-subjects "$INC" --output-dir "$OUT/artifact_control" || echo "  [warn] artifact control failed"
 
 echo
 echo "Operator pipeline complete. Outputs under: $OUT"
-echo "Read in order: state_manipulation (gate) -> compactness + ablation + mmd + separability (properties) -> boundary -> cross_dataset."
+echo "Every stage except state_manipulation (gate, n=20 by design), boundary (n=20 incl. 13 号 for the"
+echo "appendix) and artifact-control sensitivity runs is gated to the n=19 main analysis."
+echo "Read in order: state_manipulation (gate) -> compactness + ablation + mmd + separability + nongaze (properties) -> identity -> boundary -> cross_dataset."

@@ -108,6 +108,10 @@ def compactness_vs_random(X: np.ndarray, y: np.ndarray, n_perm: int = 1000, seed
 
     Shuffles the state labels and recomputes the statistic; p = fraction of
     permuted values >= observed (one-tailed, higher = more separated).
+
+    UNIT CAVEAT: windows are permuted independently, which pseudo-replicates —
+    windows nest inside subjects and share a baseline. Use this as the window-level
+    (descriptive) p; ``compactness_vs_subject_swap`` is the inferential one.
     """
     fn = {"fisher": fisher_ratio, "silhouette": lambda a, b: silhouette_state(a, b, seed=seed)}[statistic]
     obs = fn(X, y)
@@ -125,6 +129,41 @@ def compactness_vs_random(X: np.ndarray, y: np.ndarray, n_perm: int = 1000, seed
             "p_one_tailed": float((1 + count) / (1 + n_perm)), "n_perm": int(n_perm)}
 
 
+def compactness_vs_subject_swap(X: np.ndarray, y: np.ndarray, subjects: np.ndarray,
+                                n_perm: int = 1000, seed: int = 42) -> dict:
+    """Subject-level permutation for the compactness claim (the inferential p).
+
+    For each permutation, every subject's WHOLE state labelling is swapped
+    (high↔low) or left intact with probability 1/2 — the paired-design sign-flip
+    test. This keeps each subject's window counts, within-subject time structure
+    and individual baseline, and destroys only the state contrast, so the null is
+    generated at the unit of inference (subject) instead of at the window.
+
+    Fisher ratio only: silhouette needs an O(n^2) distance matrix per permutation
+    (n = thousands of windows), which is not affordable for 1000 permutations.
+    Expects binary labels (0/1).
+    """
+    obs = fisher_ratio(X, y)
+    if not np.isfinite(obs):
+        return {"statistic": "fisher", "observed": float("nan"), "p_one_tailed": float("nan"),
+                "n_perm": 0, "unit": "subject"}
+    subjects = np.asarray(subjects)
+    idx = [np.flatnonzero(subjects == s) for s in np.unique(subjects)]
+    rng = np.random.default_rng(seed)
+    count = 0
+    for _ in range(n_perm):
+        yp = y.copy()
+        for ii in idx:
+            if ii.size and rng.random() < 0.5:
+                yp[ii] = 1 - yp[ii]
+        v = fisher_ratio(X, yp)
+        if np.isfinite(v) and v >= obs:
+            count += 1
+    return {"statistic": "fisher", "observed": float(obs),
+            "p_one_tailed": float((1 + count) / (1 + n_perm)), "n_perm": int(n_perm),
+            "unit": "subject", "n_subjects": len(idx)}
+
+
 def compactness_summary(X: np.ndarray, y: np.ndarray, subjects: np.ndarray | None = None,
                         n_perm: int = 1000, seed: int = 42) -> dict:
     """One-stop compactness report for a feature matrix."""
@@ -139,6 +178,9 @@ def compactness_summary(X: np.ndarray, y: np.ndarray, subjects: np.ndarray | Non
     fr = compactness_vs_random(X, y, n_perm=n_perm, seed=seed, statistic="fisher")
     out["fisher_p_vs_random"] = fr["p_one_tailed"]
     if subjects is not None:
+        sw = compactness_vs_subject_swap(X, y, subjects, n_perm=n_perm, seed=seed)
+        out["fisher_p_subject_swap"] = sw["p_one_tailed"]
+        out["n_perm_subjects"] = sw["n_subjects"]
         lo = loso_centroid_assignment(X, y, subjects)
         out["loso_centroid_accuracy"] = lo["overall_accuracy"]
         out["loso_mean_margin"] = lo["mean_margin"]

@@ -47,7 +47,7 @@ sys.path.insert(0, str(_project_root / "src"))
 from analysis.fft_features import paired_delta_summary  # noqa: E402
 from analysis.focus_stats import apply_correction  # noqa: E402
 from analysis.gamma_window import sliding_window_starts  # noqa: E402
-from data.io import discover_sequences, iter_jsonl, parse_points  # noqa: E402
+from data.io import discover_sequences, iter_jsonl, load_included_subjects, parse_points  # noqa: E402
 
 # Facial-appearance components only (the non-gaze channel). NO head pose /
 # pitch_yaw — that is the gaze channel itself (see module docstring).
@@ -57,6 +57,8 @@ FACIAL_METRICS = ["pc1", "pc2"]
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="§12.9 non-gaze video negative control (facial_landmark_35 appearance only)")
     p.add_argument("--data-root", type=str, required=True)
+    p.add_argument("--include-subjects", type=str, default=None,
+                   help="included_subjects.csv (n=19 main-analysis gate)")
     p.add_argument("--output-dir", type=str, default="outputs/focus30/nongaze")
     p.add_argument("--window-size", type=int, default=256)
     p.add_argument("--stride", type=int, default=128)
@@ -117,6 +119,13 @@ def main() -> None:
     sequences = [s for s in discover_sequences(root) if s.path.exists()]
     if not sequences:
         raise SystemExit(f"no *.jsonl sequences found under {root}")
+    ids = load_included_subjects(args.include_subjects)
+    if args.include_subjects and ids is None:
+        print(f"[warn] --include-subjects {args.include_subjects} unusable — using full sample")
+    if ids is not None:
+        before = len(sequences)
+        sequences = [s for s in sequences if str(s.subject_id).zfill(2) in ids]
+        print(f"Subject inclusion: {before} -> {len(sequences)} sequences (n={len(ids)} subjects)")
 
     # ---- pass 1: collect window facial-appearance features for pooled PCA ----
     meta_rows, lm_blocks = [], []
