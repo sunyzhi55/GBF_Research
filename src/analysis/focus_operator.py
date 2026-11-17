@@ -43,14 +43,138 @@ DEFAULT_BANDS = {"ULF": (0.0, 0.1), "LF": (0.1, 0.5), "MF": (0.5, 2.0),
                  "TOTAL": (0.1, 2.0), "NOISE": (2.0, 15.0)}
 DEFAULT_SPEC_BAND = (0.1, 2.0)
 
+# "time" is the FROZEN v1.0 operator output (see OPERATOR_OUTPUT below); the other
+# groups are ABLATION-ONLY candidates kept to demonstrate zero independent cross-
+# subject increment — they are NOT part of the operator and NOT a claimed mechanism.
 FEATURE_GROUPS: dict[str, list[str]] = {
-    "time": ["sigma", "iqr", "theta", "k"],
-    "freq_abs": ["abs_ULF", "abs_LF", "abs_MF", "abs_TOTAL", "abs_NOISE"],
-    "freq_frac": ["LF_frac", "MF_frac"],
-    "d_alert": ["d_alert_abs", "d_alert_norm"],
-    "dynamics": ["fixation_dur_med", "switch_rate", "eye_vel_med"],
+    "time": ["sigma", "iqr", "theta", "k"],            # ← frozen v1.0 core+support+aux
+    "freq_abs": ["abs_ULF", "abs_LF", "abs_MF", "abs_TOTAL", "abs_NOISE"],  # ablation-only
+    "freq_frac": ["LF_frac", "MF_frac"],               # ablation-only (excluded: norm_spectral)
+    "d_alert": ["d_alert_abs", "d_alert_norm"],        # ablation-only (abs=aux scalar, norm=excluded)
+    "dynamics": ["fixation_dur_med", "switch_rate", "eye_vel_med"],  # not in v1.0
 }
 ALERT, FATIGUE = "alert", "fatigue"  # high-focus / low-focus
+
+# ──────────────────────────────────────────────────────────────────────
+# Operator v1.0 — FROZEN feature contract (supervisor feedback 20261016)
+#
+# The operator is a DETERMINISTIC MAP from a per-frame gaze-deviation series to
+# a per-window low-dimensional statistic vector. It is NOT a classifier, NOT a
+# neural net, NOT a clustering algorithm, NOT the (falsified) frequency-
+# redistribution mechanism, and it uses NO individual focus baseline / label /
+# re-training. The frozen v1.0 output is the time-domain deviation-distribution
+# triple (Gamma shape k as an auxiliary 4th column):
+#
+#     O : {d_i}_{i in W}  ->  x_W = [sigma_W, IQR_W, theta_W]   (+ k_W auxiliary)
+#
+#   core     sigma, IQR   empirical spread / robust width   (strongest carrier)
+#   support  theta        Gamma-MLE scale                   (secondary)
+#   aux      k            Gamma-MLE shape                   (unstable; report only)
+#
+# Everything below is ABLATION-ONLY: kept in the feature table so the ablation
+# can DEMONSTRATE that it carries no independent cross-subject increment, but it
+# is NOT part of the v1.0 operator output and must NOT be claimed as a mechanism.
+#   excluded    norm_spectral (LF_frac/MF_frac), d_alert_norm, freq band powers
+#   aux scalar  d_alert_abs  (== overall-magnitude proxy; no independent claim)
+# ──────────────────────────────────────────────────────────────────────
+OPERATOR_CORE: tuple[str, ...] = ("sigma", "iqr")
+OPERATOR_SUPPORT: tuple[str, ...] = ("theta",)
+OPERATOR_AUX: tuple[str, ...] = ("k",)
+OPERATOR_OUTPUT: tuple[str, ...] = OPERATOR_CORE + OPERATOR_SUPPORT + OPERATOR_AUX
+OPERATOR_AUX_SCALAR: tuple[str, ...] = ("d_alert_abs",)  # report-only magnitude proxy
+OPERATOR_EXCLUDED: tuple[str, ...] = (
+    "LF_frac", "MF_frac", "d_alert_norm",
+    "abs_ULF", "abs_LF", "abs_MF", "abs_TOTAL", "abs_NOISE",
+)
+# Feature groups that are ablation candidates only (never operator v1.0 output).
+ABLATION_ONLY_GROUPS: tuple[str, ...] = ("freq_abs", "freq_frac", "d_alert", "dynamics")
+
+
+def operator_output_columns(feat: pd.DataFrame) -> list[str]:
+    """Frozen v1.0 operator output columns present in ``feat`` (core+support+aux)."""
+    return [c for c in OPERATOR_OUTPUT if c in feat.columns]
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Frozen operator core: per-window time-domain deviation-distribution stats
+# ──────────────────────────────────────────────────────────────────────
+
+
+def window_time_features(w: np.ndarray, valid: np.ndarray | None = None) -> tuple[float, float, float, float]:
+    """Atomic time-domain estimator for ONE window -> (sigma, iqr, theta, k).
+
+    sigma : sample std (ddof=1) of the valid finite deviations
+    iqr   : Q75-Q25 of the deviations (robust width)
+    theta : Gamma-MLE scale (loc=0)
+    k     : Gamma-MLE shape (auxiliary; unstable across subjects)
+
+    ``valid`` is an optional per-frame boolean mask (same length as ``w``); when
+    None every finite frame is used. Deterministic (no RNG). This is the SINGLE
+    SOURCE OF TRUTH for the operator's time-domain core, shared by
+    ``extract_operator`` (frozen v1.0) and ``drift_window_features`` (which
+    appends ablation-only frequency candidates).
+    """
+    from analysis.gamma_window import fit_gamma_mle, window_iqr
+
+    w = np.asarray(w, dtype=np.float64)
+    if valid is not None:
+        valid = np.asarray(valid, dtype=bool)
+        if valid.shape == w.shape:
+            w = w[valid]
+    fin = w[np.isfinite(w)]
+    sigma = float(np.nanstd(fin, ddof=1)) if fin.size > 1 else float("nan")
+    iqr = window_iqr(w)
+    k, theta, _ll, _ks, _ksp, _ninv = fit_gamma_mle(w)
+    return sigma, iqr, float(theta), float(k)
+
+
+def extract_operator(deviation: np.ndarray, valid: np.ndarray | None = None,
+                     fs: float = 30.0, window: int = 256, stride: int = 128,
+                     with_k: bool = False) -> np.ndarray:
+    """FROZEN operator v1.0 (supervisor feedback 20261016, deliverable D2).
+
+    A deterministic, label-free map from a per-frame gaze-deviation series to a
+    per-window statistic matrix::
+
+        extract_operator(deviation, valid)          -> [n_windows, 3]  (sigma, iqr, theta)
+        extract_operator(deviation, valid, with_k)  -> [n_windows, 4]  (+ k auxiliary)
+
+    Contract (advisor D2):
+      * features ONLY — no classification, no clustering, no labels read;
+      * no individual focus baseline / annotation / re-training;
+      * deterministic — the same input yields the same output (Gamma-MLE is RNG-free);
+      * degenerate windows (too few valid frames) are dropped, not NaN-padded, so
+        the row count equals the number of usable windows.
+
+    ``fs`` is accepted for signature parity and downstream window-length
+    bookkeeping but does not affect the time-domain statistics (fps-independent).
+    ``valid`` is an optional per-frame boolean mask (e.g. confidence>=0.5 &
+    finite); when None, every finite frame counts.
+    """
+    from analysis.gamma_window import sliding_window_starts
+
+    deviation = np.asarray(deviation, dtype=np.float64)
+    if deviation.ndim != 1:
+        deviation = deviation.ravel()
+    valid_arr = None
+    if valid is not None:
+        valid_arr = np.asarray(valid, dtype=bool)
+        if valid_arr.shape != deviation.shape:
+            valid_arr = None
+    min_valid = max(8, window // 2)
+    rows: list[list[float]] = []
+    for start in sliding_window_starts(deviation.size, window, stride):
+        w = deviation[start:start + window]
+        vw = valid_arr[start:start + window] if valid_arr is not None else None
+        if vw is not None:
+            if int(np.sum(vw & np.isfinite(w))) < min_valid:
+                continue
+        elif int(np.sum(np.isfinite(w))) < min_valid:
+            continue
+        sigma, iqr, theta, k = window_time_features(w, vw)
+        rows.append([sigma, iqr, theta, k] if with_k else [sigma, iqr, theta])
+    width = 4 if with_k else 3
+    return np.asarray(rows, dtype=np.float64).reshape(-1, width)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -178,7 +302,7 @@ def drift_window_features(drift: np.ndarray, window_size: int, stride: int, fs: 
     computation in one place. ``meta`` carries identifier columns copied into
     each row. Returns (rows, spectral_vectors).
     """
-    from analysis.gamma_window import fit_gamma_mle, sliding_window_starts, window_iqr
+    from analysis.gamma_window import sliding_window_starts
 
     drift = np.asarray(drift, dtype=np.float64)
     rows: list[dict] = []
@@ -191,12 +315,11 @@ def drift_window_features(drift: np.ndarray, window_size: int, stride: int, fs: 
         ff_feats, spec = window_freq_features(w, fs, bands, spec_band)
         if spec is None:
             continue
-        k, theta, _ll, _ks, _ksp, _ninv = fit_gamma_mle(w)
+        sigma, iqr, theta, k = window_time_features(w)  # frozen v1.0 time core (single source of truth)
         row = dict(meta)
         row.update({
             "window_idx": wi, "window_start": start,
-            "sigma": float(np.nanstd(fin, ddof=1)) if fin.size > 1 else float("nan"),
-            "iqr": window_iqr(w), "theta": theta, "k": k,
+            "sigma": sigma, "iqr": iqr, "theta": theta, "k": k,
         })
         row.update(ff_feats)
         rows.append(row)

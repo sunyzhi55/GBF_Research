@@ -24,6 +24,8 @@ operator:
     将 30 Hz 视频估计的注视轨迹片段映射为逐窗口指纹特征向量与跨对象高/低专注判别。
     新对象仅需标准注视点几何校准，不提供个体专注基线、标注或模型再训练。
     本算子回答"是什么"（可区分性 + 紧致性），不回答"为什么"（机制放讨论）。
+    v1.0 冻结输出 = 时域偏差分布三元组 [sigma, iqr, theta]（+ k 辅助）；
+    频域/D_alert 仅为消融候选，不属算子输出（导师反馈 20261016「冻结算子 v1.0」）。
 
   input:               # 【文档】代码不读取本段；字段名硬编码在 src/data/features.py
     signal: 逐帧注视点-目标偏差（px），30 Hz 原生序列
@@ -52,12 +54,17 @@ operator:
 
   spectral_vector_band: [0.1, 2.0]   # 【机读 ✔】D_alert 所用的可靠频段向量
 
+  # ── v1.0 冻结口径（导师反馈 20261016）──────────────────────────────
+  # 算子输出 = time 组前 3 维 [sigma, iqr, theta]（+ k 辅助）；其余组仅为消融
+  # 候选（证明无独立跨对象增量），不属算子、不作机制声称。冻结契约常量见
+  # focus_operator.OPERATOR_CORE/SUPPORT/AUX/OUTPUT/EXCLUDED；冻结入口
+  # focus_operator.extract_operator(deviation, valid, fs, window, stride)。
   features:            # 【文档】代码不读取本段；特征组真源 = focus_operator.FEATURE_GROUPS
-    time:      [sigma, iqr, theta, k]                       # 每窗 Gamma MLE / 鲁棒宽度
-    freq_abs:  [abs_ULF, abs_LF, abs_MF, abs_TOTAL, abs_NOISE]  # 单窗周期图绝对 band 功率
-    freq_frac: [LF_frac, MF_frac]                           # 归一化谱形占比（辅助）
-    d_alert:   [d_alert_abs, d_alert_norm]                  # 到最近高专注中心距离：绝对版 / 归一化谱形版
-    dynamics:  [fixation_dur_med, switch_rate, eye_vel_med] # 可选（T12 提供后才存在）
+    time:      [sigma, iqr, theta, k]                       # ← v1.0 算子输出：core σ/IQR、support θ、aux k
+    freq_abs:  [abs_ULF, abs_LF, abs_MF, abs_TOTAL, abs_NOISE]  # 消融候选（排除：频域绝对功率=整体幅度代理）
+    freq_frac: [LF_frac, MF_frac]                           # 消融候选（排除：归一化谱形 norm_spectral）
+    d_alert:   [d_alert_abs, d_alert_norm]                  # 消融候选（abs=辅助标量/幅度代理；norm=排除）
+    dynamics:  [fixation_dur_med, switch_rate, eye_vel_med] # 不并入 v1.0（算子外增量证据，进补充材料）
 
   d_alert:
     k: 4               # 【机读 ✔】

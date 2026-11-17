@@ -101,6 +101,62 @@ def test_drift_window_features_schema():
     assert r["sigma"] > 0 and np.isfinite(r["abs_TOTAL"])
 
 
+# ── operator v1.0: extract_operator (frozen, deterministic, label-free) ──
+
+
+def test_extract_operator_shape_and_determinism():
+    rng = np.random.default_rng(11)
+    dev = rng.gamma(3.0, 10.0, size=1000)
+    a = fo.extract_operator(dev, fs=30.0, window=256, stride=128)
+    b = fo.extract_operator(dev, fs=30.0, window=256, stride=128)
+    assert a.shape[1] == 3                                    # sigma, iqr, theta
+    assert a.shape[0] == len(range(0, 1000 - 256 + 1, 128))   # one row per usable window
+    assert np.array_equal(a, b)                               # deterministic (no RNG)
+    ak = fo.extract_operator(dev, window=256, stride=128, with_k=True)
+    assert ak.shape == (a.shape[0], 4)                        # + k auxiliary
+    assert np.array_equal(ak[:, :3], a)
+
+
+def test_extract_operator_is_label_free_and_matches_atomic_estimator():
+    # only deviation (+ optional valid) goes in; there is no state/label argument
+    rng = np.random.default_rng(12)
+    dev = rng.gamma(2.5, 12.0, size=600)
+    out = fo.extract_operator(dev, window=256, stride=128, with_k=True)
+    s, i, t, k = fo.window_time_features(dev[0:256])
+    assert out[0] == pytest.approx([s, i, t, k], rel=1e-9, abs=1e-9)
+
+
+def test_extract_operator_valid_mask_drops_invalid_window():
+    rng = np.random.default_rng(14)
+    dev = rng.gamma(3.0, 10.0, size=1000)
+    n_all = fo.extract_operator(dev, valid=None, window=256, stride=128).shape[0]
+    valid = np.ones(1000, dtype=bool)
+    valid[0:200] = False            # first window left with 56 valid frames (< 128) -> dropped
+    n_masked = fo.extract_operator(dev, valid=valid, window=256, stride=128).shape[0]
+    assert n_masked == n_all - 1
+
+
+def test_extract_operator_low_focus_wider_than_high():
+    rng = np.random.default_rng(13)
+    high = rng.gamma(3.0, 8.0, size=1200)     # narrow spread
+    low = rng.gamma(1.5, 40.0, size=1200)     # wide spread + heavy tail
+    sig_high = fo.extract_operator(high, window=256, stride=128)[:, 0].mean()
+    sig_low = fo.extract_operator(low, window=256, stride=128)[:, 0].mean()
+    assert sig_low > sig_high
+
+
+def test_operator_output_contract_constants():
+    assert fo.OPERATOR_OUTPUT == ("sigma", "iqr", "theta", "k")
+    assert fo.OPERATOR_CORE == ("sigma", "iqr")
+    assert fo.OPERATOR_SUPPORT == ("theta",)
+    assert fo.OPERATOR_AUX == ("k",)
+    # excluded (freq / d_alert_norm) features must never leak into the frozen output
+    assert not (set(fo.OPERATOR_EXCLUDED) & set(fo.OPERATOR_OUTPUT))
+    feat = pd.DataFrame({"sigma": [1], "iqr": [1], "theta": [1], "k": [1],
+                         "LF_frac": [1], "d_alert_norm": [1]})
+    assert fo.operator_output_columns(feat) == ["sigma", "iqr", "theta", "k"]
+
+
 # ── operator: subject inclusion + feature columns ────────────────────
 
 

@@ -20,6 +20,7 @@ OUT="${4:-outputs/focus30_n19}"
 EXTRACT="${EXTRACT:-outputs/core_experiment/extraction}"
 RUN_EXTRACT="${RUN_EXTRACT:-false}"
 SKIP_CROSS="${SKIP_CROSS:-false}"
+EYE_SIGNALS="${EYE_SIGNALS:-outputs/hongmo_eye_metrics/signals}"
 
 mkdir -p "$OUT"
 
@@ -42,19 +43,35 @@ echo "=== [2] properties: compactness (T2) + feature ablation (T3) ==="
 python scripts/focus30_compactness.py      --features "$FEAT" --output-dir "$OUT/compactness"
 python scripts/focus30_feature_ablation.py --features "$FEAT" --output-dir "$OUT/ablation"
 
+echo "=== [2b] n=20 FULL-SAMPLE SENSITIVITY (ablation + compactness; 13 号 held-out LOSO lives here) ==="
+python scripts/focus30_feature_ablation.py --features "$FEAT20" --output-dir "$OUT/ablation_n20"
+python scripts/focus30_compactness.py      --features "$FEAT20" --output-dir "$OUT/compactness_n20"
+
 echo "=== [3] validation: permutation correct direction (T5) + validity n19 (T7) ==="
 python scripts/focus30_permutation.py --features "$FEAT" --output-dir "$OUT/permutation"
-python scripts/focus30_validity.py --data-root "$DATA_ROOT" --include-subjects "$INC" --output-dir "$OUT/validity"
+python scripts/focus30_permutation.py --features "$FEAT20" --output-dir "$OUT/permutation_n20"
+python scripts/focus30_validity.py --data-root "$DATA_ROOT" --include-subjects "$INC" --signals-dir "$EYE_SIGNALS" --output-dir "$OUT/validity"
 
 echo "=== [4] boundary (T8) + cross-dataset GAIPAT (T10) ==="
 python scripts/focus30_boundary.py --features-n20 "$FEAT20" \
     --per-subject-loso "$OUT/ablation/per_subject_loso.csv" \
+    --per-subject-loso-n20 "$OUT/ablation_n20/per_subject_loso.csv" \
     --manipulation-dir "$OUT/state_manipulation" --output-dir "$OUT/boundary"
 if [ "$SKIP_CROSS" != "true" ] && [ -n "$GAIPAT_ROOT" ]; then
+  # primary: short-trial-faithful half window (128/64)
   python scripts/focus30_cross_dataset.py --gaipat-root "$GAIPAT_ROOT" --output-dir "$OUT/cross_dataset"
+  # window-length sensitivity: full 256/128 grid (same window as the FatigueGuard main analysis)
+  python scripts/focus30_cross_dataset.py --gaipat-root "$GAIPAT_ROOT" \
+      --window-size 256 --stride 128 --output-dir "$OUT/cross_dataset_w256"
 else
   echo "  [skip] cross-dataset (no GAIPAT_ROOT or SKIP_CROSS=true)"
 fi
+
+echo "=== [4b] evaluation rigor: GAIPAT protocol check + confusion matrix + CI + window sensitivity ==="
+python scripts/focus30_eval_metrics.py --features "$FEAT" --include-subjects "$INC" \
+    --gaipat-grid "128_64=$OUT/cross_dataset/gaipat_operator_features.csv" \
+    --gaipat-grid "256_128=$OUT/cross_dataset_w256/gaipat_operator_features.csv" \
+    --results-dir "$EXTRACT" --output-dir "$OUT/eval_metrics" || echo "  [warn] eval metrics failed"
 
 echo "=== [5] MMD metric comparison (deviation / GBF / facial control; FG + GAIPAT) ==="
 python scripts/focus30_mmd.py --features "$FEAT" \
@@ -74,6 +91,15 @@ echo "=== [P1] gaze dynamics (T12) + timecourse (T13) + artifact control (T11) =
 python scripts/focus30_gaze_dynamics.py   --data-root "$DATA_ROOT" --features "$FEAT" --include-subjects "$INC" --output-dir "$OUT/dynamics" || echo "  [warn] dynamics failed (gaze fields?)"
 python scripts/focus30_timecourse.py      --results-dir "$EXTRACT" --include-subjects "$INC" --output-dir "$OUT/timecourse"
 python scripts/focus30_artifact_control.py --eye-csv "$EYE_CSV" --features "$FEAT" --include-subjects "$INC" --output-dir "$OUT/artifact_control" || echo "  [warn] artifact control failed"
+python scripts/focus30_closure_sensitivity.py --signals-dir "$EYE_SIGNALS" --results-dir "$EXTRACT" \
+    --include-subjects "$INC" --output-dir "$OUT/closure_sensitivity" || echo "  [warn] closure sensitivity failed (signals npz?)"
+python scripts/focus30_validframe_check.py --results-dir "$EXTRACT" --signals-dir "$EYE_SIGNALS" \
+    --include-subjects "$INC" --output-dir "$OUT/validframe_check" || echo "  [warn] validframe check failed"
+
+# focus30_main_figures.py 
+echo "=== [P2] figure generation (T14) ==="
+python scripts/focus30_main_figures.py --base "$OUT" --output-dir "$OUT/figures" || echo "  [warn] figure generation failed"
+
 
 echo
 echo "Operator pipeline complete. Outputs under: $OUT"

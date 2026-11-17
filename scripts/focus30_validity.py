@@ -41,6 +41,7 @@ sys.path.insert(0, str(_project_root))
 sys.path.insert(0, str(_project_root / "src"))
 
 from analysis import focus_freq as ff  # noqa: E402
+from analysis import focus_closure as fc  # noqa: E402
 from analysis.focus_stats import split_half_reliability  # noqa: E402
 from data.features import nearest_target_distance  # noqa: E402
 from data.io import discover_sequences, iter_jsonl, parse_points  # noqa: E402
@@ -57,6 +58,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--task-modes", type=str, nargs="*", default=["all", "easy", "hard"])
     p.add_argument("--include-subjects", type=str, default=None,
                    help="optional included_subjects.csv (n=19 main analysis); full sample if omitted")
+    p.add_argument("--signals-dir", type=str, default=None,
+                   help="hongmo_eye_metrics/signals (per-frame EAR); enables the closed-eye "
+                        "valid-frame check (valid/confidence/finite split by closed vs open)")
+    p.add_argument("--frame-offset", type=int, default=0,
+                   help="video->JSONL frame alignment offset for the closed-eye check "
+                        "(0 or 1; 0 matches focus30_closure_sensitivity's data-driven choice)")
     return p.parse_args()
 
 
@@ -148,6 +155,14 @@ def main() -> None:
             print(f"[warn] --include-subjects {inc_path} not found — using full sample")
     print(f"Sequences: {len(sequences)} | min-confidence: {args.min_confidence}")
 
+    # closed-eye valid-frame check (needs per-frame EAR from the signals npz)
+    sig_map: dict[str, Path] = {}
+    if args.signals_dir:
+        for sp in Path(args.signals_dir).glob("*.npz"):
+            sig_map[sp.name.replace("__training_video.npz", "")] = sp
+        print(f"Closed-eye check: {len(sig_map)} signal files | frame-offset {args.frame_offset}")
+    ce_conf, ce_dev, ce_valid, ce_closed = [], [], [], []
+
     rows = []
     # for split-half: per (task_mode) collect (half1, half2) of each metric
     split_acc: dict[str, dict[str, list]] = {
@@ -166,6 +181,19 @@ def main() -> None:
         # calibration RMSE proxy on valid frames (prefer after-calibrate residual)
         dev_use = np.where(np.isfinite(dev_a), dev_a, dev_b)
         dev_valid = dev_use[valid & np.isfinite(dev_use)]
+
+        # closed-eye valid-frame check: align this unit's EAR-closed flag to its frames
+        if sig_map:
+            unit = f"{str(seq.subject_id).zfill(2)}_{seq.task_type}_{'alert' if state == 'alert' else 'sleepy'}"
+            sp = sig_map.get(unit)
+            if sp is not None:
+                z = np.load(sp)
+                _, closed, _ = fc.eye_occlusion(z["ear_r"], z["ear_l"], z["iris_d_ref"], z["eye_w_ref"])
+                L = valid.size
+                c = closed[args.frame_offset:args.frame_offset + L]
+                if c.size == L:
+                    ce_conf.append(conf); ce_dev.append(dev_use)
+                    ce_valid.append(valid); ce_closed.append(c)
         rmse_src = "deviation_px_after_calibrate" if np.isfinite(dev_a[valid]).any() else "deviation_px_before_calibrate/fallback"
         calib_rmse = float(np.sqrt(np.mean(dev_valid ** 2))) if dev_valid.size else float("nan")
 
@@ -200,6 +228,24 @@ def main() -> None:
     df = pd.DataFrame(rows)
     df.to_csv(out / "validity_by_condition.csv", index=False, float_format="%.6g")
 
+    # ---- closed-eye valid-frame check (D4): pooled across aligned sequences ----
+    closed_eye_validity = None
+    if ce_conf:
+        conf_all = np.concatenate(ce_conf); dev_all = np.concatenate(ce_dev)
+        valid_all = np.concatenate(ce_valid); closed_all = np.concatenate(ce_closed)
+        closed_eye_validity = fc.closed_eye_validity_check(conf_all, dev_all, valid_all, closed_all, offset=0)
+        ce_rows = [{"group": g, **s} for g, s in closed_eye_validity.items() if g != "_diagnostic"]
+        pd.DataFrame(ce_rows).to_csv(out / "validframe_closed_eye_check.csv", index=False, float_format="%.6g")
+        print("\n=== closed-eye valid-frame check (D4) ===")
+        for g in ("closed_eye", "open_eye"):
+            s = closed_eye_validity[g]
+            print(f"  [{g:>10s}] n={s['n_frames']:>7d} valid={s['valid_fraction']:.4f} "
+                  f"conf_present={s['conf_present_fraction']:.3f} conf_med={s['conf_median']:.3f} "
+                  f"IQR={s['conf_iqr']:.3f} dev_finite={s['dev_finite_fraction']:.4f}")
+        d = closed_eye_validity["_diagnostic"]
+        print(f"  [why valid=1.000] missing_conf_fraction={d['missing_confidence_fraction']:.3f} | "
+              f"valid_frames_passing_conf_only_because_missing={d['valid_frames_passing_conf_only_because_missing']}")
+
     # split-half reliability table
     rel_rows = []
     for mode in args.task_modes:
@@ -230,6 +276,7 @@ def main() -> None:
         "calib_rmse_is_proxy": True,
         "rmse_note": "RMS of post-calibration deviation; a measurement-boundary proxy, NOT an EyeLink-style held-out calibration RMSE.",
         "split_half_reliability": rel_rows,
+        "closed_eye_validity": closed_eye_validity,
     }
     (out / "validity_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")

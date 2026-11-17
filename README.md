@@ -1,771 +1,339 @@
-# ADFNet：任务完成驱动的跨受试者疲劳检测框架
+# GBF · 跨对象专注行为指纹算子
 
-> ⚠️ **历史存档说明（2026-09 起）**：本 README 描述的 ADFNet 深度学习 track 已整体归档至
-> [`legacy/`](legacy/README.md)（`models/`、`training/`、`utils/`、`data/{dataset,split,gaipat_dataset}`、
-> `legacy/scripts/`、`legacy/configs/default.yaml`），**不再维护，默认无法直接运行**。
-> 文中提到的 `scripts/...`、`src/models/...` 等路径均已移入 `legacy/` 下对应位置；
-> 共享数据层（`src/data/io.py`、`src/data/features.py`）仍留在 `src/`，由当前主线复用。
-> **当前主线（GBF 跨对象专注指纹算子）请见 [`README_GBF.md`](README_GBF.md)。**
+> **Gaze Behavior Fingerprint（GBF）**：一个把注视轨迹映射为窗口级特征的确定性算子，无需个体专注基线、标注或再训练，即可跨对象区分高专注与低专注状态。
 
-ADFNet 基于 TF-GAM 与网络架构流程实现。模型将疲劳/专注状态建模为视线动态与任务目标轨迹之间的耦合质量，并通过 **Gamma 分布偏移**、**Mamba-MLA 时序编码**和 **GRL 对抗解耦**提升跨受试者泛化能力。
+---
 
-## 项目结构
+## 目录
+
+- [简介](#简介)
+- [方法流程](#方法流程)
+- [代码结构](#代码结构)
+- [数据集](#数据集)
+- [环境安装](#环境安装)
+- [训练与评估](#训练与评估)
+- [推理与示例](#推理与示例)
+- [实验结果](#实验结果)
+- [可视化结果](#可视化结果)
+- [示例数据](#示例数据)
+
+---
+
+## 简介
+
+GBF 以普通 RGB 摄像头（30 fps）估计的注视点为输入，将注视点与目标位置之间的偏差序列切分为滑动窗口，在每个窗口上提取时域分布统计量与 Gamma 拟合参数，得到窗口级特征向量 **x_W = [σ, IQR, θ]**（另含辅助量 k）。
+
+- **可区分性**：仅依赖标准注视点几何校准，不使用任何个体专注标签或基线，即可跨被试区分高 / 低专注；
+- **紧致性**：同一状态下不同被试的特征聚成紧簇、两态彼此分离，且显著优于随机标签；
+- **确定性**：算子入口 `extract_operator()` 无随机过程、不读取标签，同输入恒得同输出；
+- **跨数据集验证**：同一算子、同一超参在公开数据集 GAIPAT 上依然成立。
+
+**适用边界**：健康成人、普通 RGB 30 fps、标准注视点几何校准、屏幕动态视觉搜索任务、视频估计注视通道、同分布跨对象泛化。超出该边界（如跨设备、跨场景分布外部署）的有效性尚未验证。
+
+> 说明：GBF 是人为定义的**算子（特征映射）**，不是需要训练的神经网络。需要训练的仅为下游线性 SVM **评估器**，且评估器不属于算子本体。
+
+---
+
+## 方法流程
+
+```mermaid
+flowchart LR
+    A["原始视频 / JSONL<br/>30 Hz 注视点 + 目标位置"] --> B["逐帧注视偏差<br/>有效帧：confidence ≥ 0.5"]
+    B --> C["滑动窗口切分<br/>window=256, stride=128"]
+    C --> D["GBF 算子 extract_operator<br/>σ / IQR / θ（+k）"]
+    D --> E["z-score 标准化<br/>仅用训练折统计量"]
+    E --> F["线性 SVM 评估器<br/>C=1"]
+    F --> G["LOSO 留一被试评估"]
+```
+
+**特征含义**
+
+| 特征 | 含义 | 估计方式 | 角色 |
+|---|---|---|---|
+| σ | 窗内注视偏差标准差 | 经验分布统计量 | 核心 |
+| IQR | 窗内偏差四分位距 | 经验分布统计量 | 核心 |
+| θ | Gamma 分布尺度参数 | 窗内 Gamma MLE 拟合 | 支持 |
+| k | Gamma 分布形状参数 | 窗内 Gamma MLE 拟合 | 辅助 |
+
+算子的机读定义见 [`configs/focus_operator.yaml`](configs/focus_operator.yaml)，代码唯一真源为 `src/analysis/focus_operator.py`。
+
+---
+
+## 代码结构
 
 ```
-ADFNet/
-├── configs/
-│   └── default.yaml              # 唯一配置文件（含 ablation 段）
-├── scripts/
-│   ├── train.py                  # 单 fold 调试
-│   ├── run_loso.py               # LOSO 交叉验证
-│   ├── run_group_kfold.py        # GroupKFold 交叉验证
-│   ├── run_ablation.py           # 消融实验启动器（64 组合 + LSTM/Transformer 替换）
-│   ├── evaluate.py               # checkpoint 评估（单模型/批量）
-│   ├── check_session_confound.py # 诊断：session 混淆检查
-│   ├── diagnose_grl_trajectory.py# 诊断：GRL 训练轨迹分析
-│   └── visualize_face_features.py# 诊断：面部特征编码可视化
+ADF_Research/
+├── scripts/                     # ★ 活动 GBF 管线（19 个 focus30_*.py + 上游抽取 + 运行器）
+│   ├── extract_gamma_params.py         # 上游：JSONL → gamma_params_table.csv + frame_deviations.npz
+│   ├── focus30_state_manipulation.py   # 门槛：状态操纵检验 → included_subjects.csv (n=19)
+│   ├── focus30_operator_build.py       # 构建算子特征表 → operator_features_n19/n20.csv
+│   ├── focus30_compactness.py          # 紧致性 (T2)
+│   ├── focus30_feature_ablation.py     # 可区分性·特征消融 + LOSO (T3)
+│   ├── focus30_mmd.py                  # ★ MMD 指标对比（偏差距离/GBF特征/面部阴性对照；合并自 3 个旧脚本）
+│   ├── focus30_separability.py         # ★ 联合分离性（GBF vs 面部阴性对照置信椭圆；特征轴由代码内全局变量指定）
+│   ├── focus30_permutation.py          # 置换检验（方向已修正，T5）
+│   ├── focus30_boundary.py             # 边界发现·逐样本失效 (T8；--per-subject-loso-n20 回填 13 号 LOSO)
+│   ├── focus30_cross_dataset.py        # 跨数据集 GAIPAT (T10；主网格 256/128，128/64 敏感性)
+│   ├── focus30_gaze_dynamics.py        # 眼动动态：速度/注视/切换 (T12)
+│   ├── focus30_timecourse.py           # 时间进程 (T13)
+│   ├── focus30_artifact_control.py     # 头动/眨眼伪迹控制 (T11)
+│   ├── focus30_closure_sensitivity.py  # ★ 逐窗无闭眼敏感性 (T11b/D4；EAR 对齐→睁眼帧 σ/IQR 四变体)
+│   ├── focus30_validframe_check.py     # ★ 有效帧核查 (D4；闭眼/睁眼分组 坐标有限/偏差分布，本地可跑)
+│   ├── focus30_validity.py             # ② 测量效度（--signals-dir 时追加逐帧 confidence 核查表）
+│   ├── focus30_eval_metrics.py         # ★ 评估严谨性 (D6-7；GAIPAT 协议核对+混淆矩阵+cluster bootstrap CI+窗长敏感性)
+│   ├── focus30_main_figures.py         # ★ 4 张主图定稿（消融条形/置换分布/跨数据集对比；紧致椭圆复用 ⑭）
+│   ├── focus30_nongaze_control.py      # 非注视阴性对照（通道特异性；仅 facial_landmark_35）
+│   ├── focus30_identity_stats.py       # 身份混淆统计（LOSO/混合模型；可选读 DANN ID-Acc）
+│   └── focus30_operator_run_all.sh     # 一键运行器（含 n=20 敏感性、13号 LOSO、闭眼/有效帧核查、评估严谨性）
 ├── src/
-│   ├── data/
-│   │   ├── dataset.py            # ADFWindowDataset, WindowSample
-│   │   ├── gaipat_dataset.py     # GaipatWindowDataset (GAIPAT 公开数据集)
-│   │   ├── features.py           # compute_adf_features, sliding_mean
-│   │   ├── io.py                 # SequenceInfo, discover_sequences
-│   │   └── split.py              # SubjectFold, loso_folds, group_kfold_folds
-│   ├── models/
-│   │   ├── adfnet.py             # ADFNet 主模型（支持 ablation 配置）
-│   │   ├── distribution.py       # GammaReference, DistributionBranch, soft-DTW
-│   │   ├── grl.py                # GradientReverseLayer
-│   │   ├── heads.py              # VigilanceHead, SubjectDiscriminator
-│   │   └── mamba_encoder.py      # Mamba / LSTM / Transformer 时序编码器
-│   ├── training/
-│   │   ├── losses.py             # ADFNetLoss, grl_lambda_schedule
-│   │   ├── metrics.py            # binary_metrics
-│   │   ├── seed.py               # set_seed
-│   │   └── trainer.py            # train_fold, evaluate_checkpoint
-│   └── utils/
-│       ├── basic.py              # get_optimizer, get_scheduler
-│       ├── config.py             # load_config, save_hparams
-│       └── logging.py            # setup_logger
-├── tests/
-│   ├── test_ablation.py          # 消融配置测试（26 项）
-│   ├── test_dataset.py
-│   ├── test_features.py
-│   ├── test_metrics.py
-│   └── test_model_forward.py
-└── requirements.txt
+│   ├── analysis/
+│   │   ├── focus_operator.py           # ★ 算子唯一真源：v1.0 冻结契约（OPERATOR_CORE/SUPPORT/AUX/EXCLUDED）+ extract_operator() 确定性入口 + window_time_features() 原子估计器 + 特征组/窗口/频域/d_alert
+│   │   ├── focus_closure.py            # ★ 闭眼纯函数：EAR→occlusion 闭眼判定（corr 0.978 vs perclos_50）、±1 帧对齐、逐窗闭眼特征、有效帧核查（validity/deviation 两口径）
+│   │   ├── focus_eval.py               # ★ 评估严谨性纯函数：池化混淆矩阵、被试级 cluster bootstrap CI、窗网格特征重建（复用 extract_operator）
+│   │   ├── focus_compactness.py        # 紧致性纯函数（Fisher/轮廓/LOSO落簇/窗口级 vs 随机 + **被试级标签互换置换**）
+│   │   ├── focus_mmd.py                # ★ MMD 纯函数（intra/inter/separability）
+│   │   ├── focus_separability.py       # ★ 联合分离性纯函数（复用 stats_tests 椭圆/SR 数学）
+│   │   ├── focus_raw.py                # ★ 原始逐窗加载（偏差距离 + 面部阴性对照），MMD/分离性共用
+│   │   ├── focus_freq.py               # Welch/频带纯函数（供算子频域特征）
+│   │   ├── focus_stats.py              # 统计：多重比较/混合模型/分半信度/被试级调节
+│   │   ├── gamma_window.py             # 共享：滑窗 + Gamma MLE + window_iqr + 面部逐帧/逐窗抽取
+│   │   ├── nature_style.py             # 共享：作图风格
+│   │   ├── fft_features.py             # 共享：paired_delta_summary（阴性对照/补充用）
+│   │   ├── stats_tests.py              # 共享统计库（置信椭圆/SR/Hotelling；活动分离性 + 补充 H1/H2 共用）
+│   │   └── figures.py / delta_framework.py / txt_adapter.py
+│   │                                    # 补充材料支撑库（plan-v3 作图/Δ框架；见 §8）
+│   └── data/
+│       ├── io.py                       # 共享：discover_sequences / iter_jsonl / parse_points
+│       └── features.py                 # 共享：nearest_target_distance / compute_gbf_features
+├── configs/focus_operator.yaml         # ★ 算子机读定义（仅 window/bands/spectral_vector_band/d_alert.k 被代码消费；features 段为 v1.0 冻结口径声明）
+├── docs/                               # ⚠ 当前被 .gitignore 忽略（docs/），如需入库请调整 .gitignore
+│   ├── focus_operator_spec.md          # 算子 v1.0 正式规范（1 页定义，已按 20261016 反馈冻结）
+│   ├── preregistration_revision.md     # 预注册修订与术语统一（疲劳→专注/H2 证伪/几何 vs 专注校准）
+│   └── reproducibility_checklist.md    # 可复现材料清单（含数据可用性声明模板、待补项）
+├── tests/                              # 活动测试：test_focus_{operator,freq,stats,mmd,separability,compactness,closure,eval} + features 等（116 passed）
+├── outputs/                            # 结果产物（⓪ 抽取产物 + focus30_n19/ 各实验目录；完整对照见 §7；.gitignore 忽略）
+├── supplementary/                      # ◇ 被证伪的频域机制材料（保留、不进主线；见 §8）
+├── mock/                               # 开发用模拟数据生成器（本地无真数据时冒烟测试）
+├── legacy/                             # ▣ 归档的深度学习 track
+├── requirements.txt                    # 活动依赖（legacy 的 torch/mamba 已注释）
+└── README_GBF.md                       # 本文件
 ```
 
-## Nature 子刊核心实验（plan v3：Δθ 框架 + 三重判据，20260831 终审版）
+---
 
-为期刊转投新增的统计分析流水线（不重训模型、不新增采集）。**分析单元：逐 256 帧滑动窗口的 Gamma 参数（W=256, S=128）+ Δ 框架**（Δθ = 窗口 θ̂ − 该被试 Alert 窗口 θ 中位数）。
+## 数据集
 
-**五项核心实验**：
-1. 窗口参数表提取（k̂/θ̂/σ/IQR + KS 拟合优度，两种数据格式）
-2. **H1+H2**：Δθ 框架——θ 系统性上升（配对 Wilcoxon）+ 方向一致率 ≥18/20，森林图（95% bootstrap CI）
-3. 面部特征 Δ 阴性对照（方向随机 + 椭圆重叠，支持 `--fc-subjects` 分步执行）
-4. **DANN 对抗解耦（H3）**：条件 A 无对抗 / B 有对抗(GRL) / C Δ特征上限，ID-Acc 线性探针 + State-Acc + t-SNE
-5. LOSO 跨个体迁移：窗口级线性 SVM，Δ 特征 vs 绝对特征 vs 面部 Δ
+### FatigueGuard（自建）
 
-**补充验证**：FFT 行为指纹（d_min 距正常模式库距离，**K∈[2,8] 敏感性内置**、留一被试库稳健）+ 频段功率选择性（LF/MF/HF 双向计数，"低频锚定受损"机制证据）；GAIPAT 动态任务边界（可选）。
+自建屏幕视觉搜索任务数据集，采用笔记本前置 RGB 摄像头（30 fps，1920×1080）采集，包含高专注（`alert`）与低专注（`fatigue`）两种状态。主分析纳入 **19 名**健康成人（1 名被试因状态操纵检验未通过而剔除，全样本 n=20 仅用于敏感性分析）。
+
+由于原始数据包含人脸与个人生物特征，暂不公开，仅在去标识化与伦理审批前提下提供受控访问。
+
+- 数据申请 / 访问方式：`TODO`
+- 数据可用性声明模板：见 `docs/reproducibility_checklist.md`
+
+### GAIPAT（公开）
+
+公开注视与注意力数据集，共 **62 名被试、722 个试次**，覆盖不同人群、任务、构念与测量单位。标签映射规则：`1` = 专注（对应高专注）、`0` = 分心（对应低专注）、`2/3` 丢弃。
+
+- 数据集来源链接：`TODO`
+- 论文引用：`TODO`
+
+### 训练 / 验证集拆分原则
+
+本项目**不做随机样本划分**，而是采用 **LOSO（Leave-One-Subject-Out，留一被试）** 协议：
+
+1. 共 K 折（FatigueGuard K=19，GAIPAT K=62），每折取 1 名被试作为测试集，其余被试作为训练集；
+2. z-score 标准化统计量、SVM 权重与类别质心**只在训练折内估计**，杜绝标签泄漏；
+3. 测试被试仅使用自身的标准几何校准，不使用任何专注标签、个体基线或再训练；
+4. 所有跨被试统计推断（p 值、置换检验、置信区间）一律以**被试**为分析单元，窗口仅作为算子的输出 / 描述单元，避免伪重复。
+
+---
+
+## 环境安装
 
 ```bash
-python scripts/extract_gamma_params.py --data-root <JSONL数据目录> \
-    --output-dir outputs/core_experiment/extraction          # 实验一（JSONL 格式）
-python scripts/extract_gamma_params_txt.py --data-root <all_errors.txt目录> \
-    --output-dir outputs/core_experiment_txt/extraction      # 实验一（TXT 格式）
-python scripts/verify_h1_h2_core.py \
-    --results-dir outputs/core_experiment/extraction \
-    --output-dir outputs/core_experiment                     # 实验二+三+五 + 自动报告
-python scripts/train_dann_decoupling.py \
-    --results-dir outputs/core_experiment/extraction \
-    --output-dir outputs/core_experiment/dann                # 实验四
-python scripts/fft_fingerprint_analysis.py \
-    --results-dir outputs/core_experiment/extraction \
-    --output-dir outputs/core_experiment/fft                 # 实验六
-```
+git clone <repo_url>
+cd <repo_dir>
 
-**统计库 `src/analysis/`**：`delta_framework.py`（Δ 框架核心）、`fft_features.py`（FFT 纯函数）、`gamma_window.py`（窗口拟合）、`stats_tests.py`（统计检验）、`figures.py`（Nature 风格绘图）、`txt_adapter.py`（TXT 适配）、`nature_style.py`。
-
-**当前状态与结果快照、待办清单**：见 **`核心实验_运行说明.md`**（§0 归档快照、§7 待办）——真实数据运行显示 σ/IQR（无模型宽度，20/20、d_z 2.7~3.0）为最强证据，θ 方向一致 19/20（hard/all），LOSO Δ 特征 86~90%，FFT d_min 20/20（d_z=2.42，K 无关）；DANN 因 4 维输入身份信息先天不足待特征扩充。
-
-## 模型架构
-
-```
-                          ┌─────────────────────┐
-  ADF 序列 [B,T,3] ──────▶│  Mamba-MLA 时序编码器 │──▶ temp_feature [B, mamba_dim]
-  (drift, diff, mean)     │  (或 LSTM/Transformer)│
-                          └─────────────────────┘
-                                                        ┌──────────┐
-                          ┌─────────────────────┐       │          │   ┌───────────────┐
-  dist_stats [B,3] ──────▶│   分布偏移分支       │──▶ dist_feature  │ concat │──▶ fusion_feature
-  (log-lik, wass, sdtw)   │ (Gamma/LogNormal/   │   [B, dist_dim]  │        │   [B, fusion_dim]
-                          │  Gaussian/Weibull/  │       └──────────┘   └───────┬───────┘
-                          │  Rayleigh/KDE + MLP)│
-                                                                               │
-                                                              ┌────────────────┼────────────────┐
-                                                              ▼                │                ▼
-                                                     VigilanceHead             │         GRL → SubjectDiscriminator
-                                                     (疲劳二分类)              │         (身份对抗, 梯度反转)
-                                                              │                │                │
-                                                              ▼                │                ▼
-                                                       vigilance_logit         │         subject_logit
-```
-
-双分支融合后经主任务头输出疲劳预测；GRL 对抗头从融合特征中剥离身份信息（subject_id），迫使编码器学习跨被试通用的疲劳表征。
-
-## 核心组件
-
-- **ADF 三通道特征**：空间漂移（gaze-target 距离）、一阶差分（变化率）、局部滑动均值（趋势平滑）。
-- **Gamma 清醒基准分布**：仅使用当前训练 fold 的 alert 样本拟合 Gamma 分布（也支持 Gaussian / LogNormal / Weibull / Rayleigh / KDE 替换），计算 Mean Log-Likelihood、Wasserstein 距离、Soft-DTW 距离作为分布偏移特征，避免测试主体泄露。
-- **Mamba-MLA 时序编码器**：基于 `mamba-ssm` 的选择性状态空间模型，带残差连接和 LayerNorm，mean pooling 输出。
-- **GRL 对抗解耦**：以 subject_id 分类为对抗目标（交叉熵 + GRL），剥离个人身份/注视习惯噪声。身份标签与疲劳标签正交（每被试 alert/sleep 各半），对抗擦除不会系统性擦除疲劳信号。
-- **任务模式过滤**：支持 `easy`、`hard`、`all` 三种训练/评估模式。
-- **LOSO 与 GroupKFold**：按 subject 物理隔离的交叉验证策略。
-
-## 快速开始
-
-### 环境安装
-
-```bash
 pip install -r requirements.txt
-pip install mamba-ssm  # 需要 CUDA 环境
 ```
 
-### 训练
+核心依赖：`numpy`、`scipy`、`scikit-learn`、`pandas`、`matplotlib`、`pyyaml`、`tqdm`、`pytest`；`statsmodels` 为可选项（缺失时混合模型自动回退到被试内估计量）。
 
-LOSO 交叉验证：
+---
+
+## 训练与评估
+
+### 参数设置
+
+| 参数 | 取值 | 说明 |
+|---|---|---|
+| 采样率 fs | 30 Hz | 视频估计注视通道 |
+| 有效帧条件 | confidence ≥ 0.5 且坐标有限 | 无效帧不参与窗统计 |
+| 窗长 / 步长 | 256 / 128 | 主分析网格 |
+| 敏感性网格 | 128 / 64、512 / 256 | 窗长敏感性分析 |
+| 算子输出 | σ, IQR, θ（+k 辅助） | 确定性特征映射 |
+| 评估器 | 线性 SVM，C = 1 | 非算子本体 |
+| 标准化 | z-score（训练折内估计） | 防止数据泄漏 |
+| 验证协议 | LOSO 留一被试 | 见数据集一节 |
+| 随机种子 | 42 | 抽取与可复现实验固定 |
+| 置换次数 | 10 000 | 置换检验 |
+
+### 训练步骤
+
+**方式一：一键运行整条管线（推荐）**
 
 ```bash
-nohup python scripts/run_loso.py --config configs/default.yaml --task-mode easy > result_ADFNet_loso_easy_0724.out &
-nohup python scripts/run_loso.py --config configs/default.yaml --task-mode hard > result_ADFNet_loso_hard_0724.out &
+bash scripts/focus30_operator_run_all.sh \
+    <FATIGUEGUARD_JSONL_ROOT> \
+    <EYE_METRICS_CSV> \
+    <GAIPAT_JSONL_ROOT>
 ```
 
-GroupKFold 交叉验证：
+可选环境变量：`RUN_EXTRACT=true`（先执行上游抽取）、`SKIP_CROSS=true`（跳过跨数据集实验）、`EXTRACT=<抽取产物目录>`、`EYE_SIGNALS=<逐帧眼开度信号目录>`。
+
+**方式二：分步执行**
 
 ```bash
-nohup python scripts/run_group_kfold.py --config configs/default.yaml --n-splits 5 --task-mode easy > result_ADFNet_group_kfold_easy_0724.out &
+# 1. 上游抽取：JSONL → 逐窗参数表与逐帧偏差
+python scripts/extract_gamma_params.py \
+    --data-root <JSONL_ROOT> \
+    --output-dir outputs/core_experiment/extraction \
+    --seed 42
+
+# 2. 状态操纵检验：产出被试纳入名单 included_subjects.csv
+#    具体参数见：python scripts/focus30_state_manipulation.py --help
+
+# 3. 构建算子窗口特征表
+python scripts/focus30_operator_build.py \
+    --results-dir outputs/core_experiment/extraction \
+    --include-csv outputs/focus30_n19/state_manipulation/included_subjects.csv \
+    --output-dir outputs/focus30_n19/operator
+
+# 4. 特征消融 + LOSO 评估
+#    具体参数见：python scripts/focus30_feature_ablation.py --help
+
+# 5. 生成主图
+python scripts/focus30_main_figures.py \
+    --base outputs/focus30_n19 \
+    --output-dir outputs/focus30_n19/figures
 ```
 
-调试单个 fold：
+---
+
+## 推理与示例
+
+### 算子调用（最小示例）
+
+```python
+import numpy as np
+from src.analysis.focus_operator import extract_operator
+
+# 1) 准备逐帧注视偏差（像素）与有效帧标记
+#    deviation: shape = (n_frames,)
+#    valid:     confidence >= 0.5 且坐标有限的帧取 True
+deviation = np.load("examples/deviation.npy")
+valid = np.ones(deviation.shape, dtype=bool)
+
+# 2) 调用 GBF 算子：确定性映射，无随机过程、不读取标签
+features = extract_operator(
+    deviation, valid,
+    fs=30, window=256, stride=128,
+)
+# features.shape = (n_windows, 3)，列依次为 σ、IQR、θ
+```
+
+### 完整推理（算子 + 评估器）
+
+```python
+import joblib
+
+# 3) 线性 SVM 评估器给出状态预测（评估器非算子本体）
+#    模型文件待发布，见下文“模型获取”
+bundle = joblib.load("checkpoints/gbf_svm_loso.joblib")
+scaler, clf = bundle["scaler"], bundle["clf"]
+
+z = scaler.transform(features)
+pred = clf.predict(z)
+# pred: 'alert'   → 高专注
+#       'fatigue' → 低专注
+```
+
+---
+
+## 实验结果
+
+### 表 1 · FatigueGuard 跨被试结果（n=19，LOSO，all 模式）
+
+| 特征 / 特征组 | LOSO 准确率 | 95% 置信区间 |
+|---|---|---|
+| 全部特征（all） | 85.7% | [82.5%, 88.8%] |
+| 算子输出 time（σ, IQR, θ, k） | 83.7% | [80.1%, 87.4%] |
+| σ（单特征） | 78.2% | [74.4%, 82.1%] |
+| IQR（单特征） | 69.0% | — |
+| θ（单特征） | 63.1% | — |
+| k（单特征） | 53.1% | [49.7%, 57.0%] |
+| 归一化谱形 norm_spectral | 56.8% | — |
+| d_alert_norm | 57.8% | — |
+
+### 表 2 · GAIPAT 跨数据集结果（62 被试）
+
+| 窗口网格 | 特征 | LOSO 准确率 | 95% 置信区间 | 窗口数 |
+|---|---|---|---|---|
+| 256 / 128（主网格） | time | **94.7%** | [93.4%, 96.0%] | 721 |
+| 256 / 128 | σ | 94.9% | — | 721 |
+| 128 / 64（敏感性） | time | 84.3% | — | 2156 |
+| 128 / 64 | σ | 81.2% | — | 2156 |
+
+### 表 3 · 紧致性与稳定性汇总（FatigueGuard）
+
+| 指标 | 结果 |
+|---|---|
+| LOSO 质心落簇率（all / time / σ） | 76.5% / 73.3% / 76.9% |
+| 被试级分离度 SR（all / easy / hard） | 3.70 / 3.04 / 4.32 |
+| 窗长敏感性 time LOSO（128-64 / 256-128 / 512-256） | 80.7% / 83.7% / 85.2% |
+
+> 置信区间均为被试级 cluster bootstrap 95% CI；近随机水平的特征（k、归一化谱形、d_alert_norm）不携带独立跨对象信息，已排除在算子核心之外。
+
+---
+
+## 可视化结果
+
+图片可由对应脚本生成后放入 `docs/figures/`，当前为待补充状态。
+
+| 图 | 内容 | 生成脚本 | 路径 |
+|---|---|---|---|
+| 图 1 | 特征消融条形图 | `focus30_main_figures.py` | `docs/figures/fig1_ablation_bars.png` |
+| 图 2 | 联合分离性置信椭圆（σ-IQR，高 / 低专注 + 面部阴性对照） | `focus30_separability.py` | `docs/figures/separability_ellipses_all.png` |
+| 图 3 | 置换检验零分布 | `focus30_main_figures.py` | `docs/figures/fig3_permutation_dist.png` |
+| 图 4 | 跨数据集对比 | `focus30_main_figures.py` | `docs/figures/fig4_cross_dataset.png` |
+| 图 5 | 时间进程中位轨迹 | `focus30_timecourse.py` | `docs/figures/fig_timecourse_trajectory.png` |
+
+<!-- 图片补充后可直接取消注释并展示：
+![特征消融](docs/figures/fig1_ablation_bars.png)
+![分离性椭圆](docs/figures/separability_ellipses_all.png)
+![置换分布](docs/figures/fig3_permutation_dist.png)
+![跨数据集对比](docs/figures/fig4_cross_dataset.png)
+![时间进程](docs/figures/fig_timecourse_trajectory.png)
+-->
+
+---
+
+## 示例数据
+
+真实 FatigueGuard 数据涉及隐私、暂不公开；在没有真实数据时，可使用仓库内置的模拟数据生成器获得 schema 一致的示例 JSONL，用于跑通管线与可视化流程：
 
 ```bash
-python scripts/run_loso.py --config configs/default.yaml --task-mode all --max-folds 1
+python mock/make_mock_fatigueguard.py \
+    --output-dir /tmp/mock_fg \
+    --n-subjects 6
 ```
 
-所有入口都支持 `--task-mode`：`train.py`、`run_loso.py`、`run_group_kfold.py`、`evaluate.py`。
+面向推理的最小示例数据（逐帧偏差文件、可视化示例序列）：
 
-### 评估
+- 示例数据包下载：`TODO`（计划随 GitHub Release 发布）
+- 可视化结果对应的示例数据集：`TODO`
 
-单模型评估：
-
-```bash
-python scripts/evaluate.py \
-  --config configs/default.yaml \
-  --checkpoint outputs/loso_01_easy/best.pt \
-  --data-root /path/to/test_jsonl \
-  --task-mode easy
-```
-
-批量测试集评估（推荐）：
-
-```bash
-python scripts/evaluate.py \
-  --config configs/default.yaml \
-  --run-dir outputs/<timestamp>_ADFNet_Exp_loso/ \
-  --task-mode hard
-```
-
-## FatigueGuard 数据集
-
-### 预处理结果
-
-(1) Easy 任务数据格式：
-```
-{
-  "timestamp": 4.16,
-  "frame_idx": 100,
-  "pitch_yaw_rad": [0.12, -0.34],
-  "gaze_xyz": [0.01, -0.03, 0.99],
-  "gaze_screen_xy_mm": [315.2, 182.1],
-  "gaze_screen_xy_px": [1345, 702],
-  "gaze_screen_tf_calibrate_xy_px": [1268.4, 713.2],
-  "target_xy_px": [1280, 720],
-  "deviation_px_before_calibrate": 65.35,
-  "deviation_px_after_calibrate": 13.19,
-  "face_detection_bbox": [412, 216, 871, 799],
-  "facial_landmark_35": [[520.0, 311.0], [541.0, 320.0]],
-  "RetinaFace_bbox": [412, 216, 871, 799],
-  "RetinaFace_landmarks": [[520.0, 311.0], [541.0, 320.0]],
-  "confidence": 0.998
-}
-```
-
-(2) Hard 任务数据格式：
-```
-{
-  "timestamp": 4.16,
-  "frame_idx": 100,
-  "pitch_yaw_rad": [0.12, -0.34],
-  "gaze_xyz": [0.01, -0.03, 0.99],
-  "gaze_screen_xy_mm": [315.2, 182.1],
-  "gaze_screen_xy_px": [1345, 702],
-  "gaze_screen_tf_calibrate_xy_px": [1268.4, 713.2],
-  "target_centers_xy_px": [[1280, 720], [960, 540]],
-  "deviation_px_before_calibrate": 67.12,
-  "deviation_px_after_calibrate": 13.70,
-  "face_detection_bbox": [412, 216, 871, 799],
-  "facial_landmark_35": [[520.0, 311.0], [541.0, 320.0]],
-  "RetinaFace_bbox": [412, 216, 871, 799],
-  "RetinaFace_landmarks": [[520.0, 311.0], [541.0, 320.0]],
-  "confidence": 0.998
-}
-```
-
-
-## GAIPAT 公开数据集与跨数据集实验
-
-### GAIPAT 数据集
-
-GAIPAT 是一个公开的视线交互数据集，包含 `release` 和 `grasp` 两类交互任务。每个试次（trial）以 JSONL 文件存储，包含 256 帧的视线偏差数据。
-
-**目录结构：**
-
-```
-<gaipat_root>/
-├── release/
-│   ├── 5530740_house_4_release_21_0.jsonl
-│   └── ...
-└── grasp/
-    ├── 5530740_house_4_grasp_21_1.jsonl
-    └── ...
-```
-
-**文件命名规则：** `{subject_id}_{task}_{step}_{event}_{block_id}_{label}.jsonl`
-
-**标签映射：**
-
-| 标签 | 含义 | 对应 FatigueGuard |
-|------|------|-------------------|
-| 0 | 分心 (Distracted/Wandering) | 1 = sleepy |
-| 1 | 专注 (Focused) | 0 = alert |
-| 2, 3 | 丢弃 | — |
-
-**核心特征：** `deviation_cm`（视线偏差距离，厘米）。
-
-### 归一化策略
-
-由于 FatigueGuard（像素）和 GAIPAT（厘米）的单位不一致，所有实验启用 **per-sample Min-Max 归一化**：
-
-```
-drift_normalized = (drift - min) / (max - min + eps)  →  [0, 1]
-```
-
-在 `configs/default.yaml` 中控制：
-
-```yaml
-data:
-  per_sample_norm: true   # FatigueGuard
-
-gaipat:
-  per_sample_norm: true   # GAIPAT
-```
-
-### 四种实验模式
-
-通过 `--eval-mode` 参数控制训练与测试的数据集组合：
-
-| eval_mode | 训练集 | 测试集 | 说明 |
-|-----------|--------|--------|------|
-| `fatigue` | FatigueGuard | FatigueGuard | 同源实验（默认） |
-| `fatigue_to_gaipat` | FatigueGuard | GAIPAT | 跨数据集泛化 |
-| `gaipat` | GAIPAT | GAIPAT | GAIPAT 同源实验 |
-| `gaipat_to_fatigue` | GAIPAT | FatigueGuard | 反向跨数据集泛化 |
-
-### 运行跨数据集实验
-
-**实验 1：FatigueGuard 同源（已实现）**
-
-```bash
-nohup python scripts/run_loso.py --eval-mode fatigue --task-mode easy > result_ADFNet_loso_easy_0724.out &
-nohup python scripts/run_group_kfold.py --eval-mode fatigue --task-mode hard > result_ADFNet_group_kfold_hard_0724.out &
-```
-
-**实验 2：FatigueGuard 训练 → GAIPAT 测试**
-
-```bash
-# 训练完成后自动评估 GAIPAT
-nohup python scripts/run_loso.py --eval-mode fatigue_to_gaipat --task-mode easy --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719 > result_loso_easy_fatigue_to_gaipat_0720.out &
-
-# 跳过训练，直接加载已有 checkpoint 评估 GAIPAT
-python scripts/run_loso.py --eval-mode fatigue_to_gaipat --task-mode easy --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719 --checkpoint-dir outputs/<prev_run_dir>
-```
-
-**实验 3：GAIPAT 同源**
-
-```bash
-python scripts/run_loso.py --eval-mode gaipat \
-  --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719
-
-python scripts/run_group_kfold.py --eval-mode gaipat --n-splits 5 \
-  --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719
-```
-
-**实验 4：GAIPAT 训练 → FatigueGuard 测试**
-
-```bash
-python scripts/run_loso.py --eval-mode gaipat_to_fatigue \
-  --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719
-
-# 仅评估（跳过训练）
-python scripts/run_loso.py --eval-mode gaipat_to_fatigue \
-  --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719 \
-  --checkpoint-dir outputs/<gaipat_run_dir>
-```
-
-### 消融实验 + 跨数据集
-
-`run_ablation.py` 同样支持 `--eval-mode`：
-
-```bash
-# 完整模型：FG 训练 → GAIPAT 测试
-python scripts/run_ablation.py --preset full --eval-mode fatigue_to_gaipat --gaipat-dir /path/to/gaipat
-
-
-nohup python scripts/run_ablation.py --preset full --eval-mode fatigue_to_gaipat --gaipat-dir /data3/wangchangmiao/shenxy/Code/gaze/GAIPAT_Data_20260719 > result_ablation_full_fatigue_to_gaipat_0720.out &
-
-
-# 去掉 GRL 的跨数据集评估
-python scripts/run_ablation.py --preset no_grl --eval-mode fatigue_to_gaipat --gaipat-dir /path/to/gaipat
-
-# GAIPAT 同源消融
-python scripts/run_ablation.py --preset all_combinations --eval-mode gaipat --gaipat-dir /path/to/gaipat --cv loso
-
-# 仅加载 checkpoint 做跨数据集评估
-python scripts/run_ablation.py --preset full --eval-mode gaipat_to_fatigue --gaipat-dir /path/to/gaipat   --checkpoint-dir outputs/ablation/<gaipat_run>
-```
-
-### 输出结构
-
-跨数据集实验每个 fold 同时输出同源和跨数据集两份 CSV:
-
-```
-outputs/<run_dir>/
-├── loso_metrics_easy.csv                    # 同源（训练集验证）
-├── loso_cross_to_gaipat_easy.csv            # 跨数据集（GAIPAT 测试）
-├── loso_<fold>_easy/best.pt                 # 模型权重
-└── hparams.json
-```
-
-## 消融实验
-
-`scripts/run_ablation.py` 提供统一的消融实验入口，以 `configs/default.yaml` 为基线，系统性地禁用/替换各组件来衡量其贡献。
-
-### 消融维度
-
-6 个二值开关（2^6 = 64 种组合）：
-
-| 开关 | 组件 | 禁用方式 |
-|------|------|----------|
-| `enable_gamma` | Gamma 分布对齐流 | 移除 DistributionBranch + GammaReference |
-| `enable_grl` | GRL 对抗解耦 | 移除梯度反转层 + 身份判别器 |
-| `enable_diff` | 一阶差分通道 | ADF channel 1 置零 |
-| `enable_sliding_mean` | 滑动均值通道 | ADF channel 2 置零 |
-| `enable_soft_dtw` | Soft-DTW 距离 | 分布特征维度 3 → 2 |
-| `enable_mamba` | Mamba-MLA 时序编码器 | 移除整个时序分支 |
-
-1 个独立消融（不参与组合遍历）：
-
-| 开关 | 组件 | 禁用方式 |
-|------|------|----------|
-| `enable_group_prior` | 群体先验（Group Prior） | LOSO 下禁止访问其他被试的清醒数据，仅用当前被试前 10% 时长数据拟合参考分布（自校准） |
-
-**w/o Group Prior 说明**：默认情况下，Gamma 参考分布使用训练集中所有其他被试的 alert 样本拟合（群体先验）。禁用后，模型仅能使用当前被试前 `group_prior_fraction`（默认 10%）时长的数据来拟合参考分布，模拟无历史被试数据可用时的自校准场景。此消融仅在 `enable_gamma=true` 时有效。
-
-2 种时序编码器替换实验（独立运行，不参与组合遍历）：
-
-| 替换 | 说明 |
-|------|------|
-| `temporal_encoder: lstm` | 用双向 LSTM 替换 Mamba-MLA |
-| `temporal_encoder: transformer` | 用 Transformer（含正弦位置编码）替换 Mamba-MLA |
-
-5 种分布拟合替换实验（独立运行，不参与组合遍历）：
-
-| 替换 | 说明 |
-|------|------|
-| `reference_distribution: gaussian` | 用高斯分布替换 Gamma 分布（对称分布假设对比） |
-| `reference_distribution: lognormal` | 用对数正态分布替换 Gamma 分布（重尾正偏分布对比） |
-| `reference_distribution: weibull` | 用 Weibull 分布替换 Gamma 分布（灵活形状参数正偏分布对比） |
-| `reference_distribution: rayleigh` | 用 Rayleigh 分布替换 Gamma 分布（单参数正偏分布对比） |
-| `reference_distribution: kde` | 用核密度估计替换 Gamma 分布（非参数方法对比） |
-
-### 配置
-
-在 `configs/default.yaml` 中的 `ablation` 段控制，所有开关默认 `true`（完整模型）：
-
-```yaml
-ablation:
-  enable_gamma: true
-  enable_grl: true
-  enable_diff: true
-  enable_sliding_mean: true
-  enable_soft_dtw: true
-  enable_mamba: true
-  enable_group_prior: true              # 使用其他被试 alert 数据拟合参考分布
-  group_prior_fraction: 0.1             # w/o Group Prior 时当前被试前 N% 时长
-  temporal_encoder: "mamba"           # mamba | lstm | transformer
-  reference_distribution: "gamma"     # gamma | gaussian | lognormal | weibull | rayleigh | kde
-```
-
-### 用法
-
-```bash
-# 完整模型基线（kfold + loso, easy + hard）
-python scripts/run_ablation.py --preset full
-
-# 单个消融
-python scripts/run_ablation.py --preset no_gamma
-python scripts/run_ablation.py --preset no_grl
-python scripts/run_ablation.py --preset no_diff
-python scripts/run_ablation.py --preset no_sliding_mean
-python scripts/run_ablation.py --preset no_soft_dtw
-python scripts/run_ablation.py --preset no_mamba
-
-# w/o Group Prior（LOSO 下仅用当前被试前 10% 数据拟合参考分布）
-python scripts/run_ablation.py --preset no_group_prior --cv loso
-
-# 全部 64 种组合
-python scripts/run_ablation.py --preset all_combinations
-
-# LSTM / Transformer 替换
-python scripts/run_ablation.py --preset lstm
-python scripts/run_ablation.py --preset transformer
-
-# Gaussian / KDE / LogNormal / Weibull / Rayleigh 分布替换
-python scripts/run_ablation.py --preset gaussian
-python scripts/run_ablation.py --preset kde
-python scripts/run_ablation.py --preset lognormal
-python scripts/run_ablation.py --preset weibull
-python scripts/run_ablation.py --preset rayleigh
-
-# 仅 kfold + easy（加速调试）
-python scripts/run_ablation.py --preset no_grl --cv kfold --task-mode easy
-
-# 指定 GPU
-python scripts/run_ablation.py --preset all_combinations --device cuda:1
-
-# 调试：每种配置只跑 1 个 fold
-python scripts/run_ablation.py --preset all_combinations --max-folds 1
-```
-
-### 命令行参数
-
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| `--preset` | `full` | 消融预设：`full`, `no_gamma`, `no_grl`, `no_diff`, `no_sliding_mean`, `no_soft_dtw`, `no_mamba`, `no_group_prior`, `all_combinations`, `lstm`, `transformer`, `gaussian`, `kde`, `lognormal`, `weibull`, `rayleigh` |
-| `--cv` | `both` | 交叉验证：`kfold`, `loso`, `both` |
-| `--task-mode` | `easy hard` | 任务难度，可多选 |
-| `--config` | `configs/default.yaml` | 基线配置文件 |
-| `--output-base` | `./outputs/ablation` | 消融输出根目录 |
-| `--n-splits` | `5` | GroupKFold 折数 |
-| `--max-folds` | `None` | 每种 CV 最多跑几个 fold（调试用） |
-| `--device` | `None` | 覆盖 `training.device` |
-
-### 输出结构
-
-```
-outputs/ablation/
-├── {timestamp}_full/
-│   ├── kfold_easy/
-│   │   ├── fold_01_easy/history.csv
-│   │   ├── fold_01_easy/final_metrics.csv
-│   │   ├── fold_01_easy/best.pt
-│   │   └── group_kfold_metrics_easy.csv
-│   ├── kfold_hard/ ...
-│   ├── loso_easy/ ...
-│   └── loso_hard/ ...
-├── {timestamp}_no_gamma/ ...
-├── {timestamp}_no_grl/ ...
-├── {timestamp}_lstm/ ...
-└── {timestamp}_ablation_summary.csv   # 全部结果汇总
-```
-
-每个消融实验的 `hparams.json` 中额外记录 `ablation_label`、`ablation_overrides` 和 `preset` 字段，便于溯源。
-
-### 批量并行运行（推荐）
-
-`run_ablation.py` 是串行的（前一个跑完后一个才开始）。在服务器上推荐使用 `scripts/run_all_ablations.sh` 将所有实验以 `nohup` 并行提交到多张 GPU：
-
-```bash
-# 全部实验（64 组合 + LSTM/Transformer/Gaussian/KDE/LogNormal/Weibull/Rayleigh 替换），自动分配所有 GPU
-bash scripts/run_all_ablations.sh all
-
-# 指定 GPU 和并行度
-bash scripts/run_all_ablations.sh all --gpus "0 1 2 3" --max-parallel 2
-
-# 仅 64 种组合
-bash scripts/run_all_ablations.sh combinations
-
-# 仅 LSTM 替换的 32 种组合
-bash scripts/run_all_ablations.sh lstm
-
-# 仅 Transformer 替换的 32 种组合
-bash scripts/run_all_ablations.sh transformer
-
-# 仅 Gaussian 替换的 32 种组合
-bash scripts/run_all_ablations.sh gaussian
-
-# 仅 KDE 替换的 32 种组合
-bash scripts/run_all_ablations.sh kde
-
-# 仅 LogNormal 替换的 32 种组合
-bash scripts/run_all_ablations.sh lognormal
-
-# 仅 Weibull 替换的 32 种组合
-bash scripts/run_all_ablations.sh weibull
-
-# 仅 Rayleigh 替换的 32 种组合
-bash scripts/run_all_ablations.sh rayleigh
-
-# 单个预设
-bash scripts/run_all_ablations.sh single no_grl
-bash scripts/run_all_ablations.sh single full
-bash scripts/run_all_ablations.sh single no_group_prior
-
-# 冒烟测试：每种配置只跑 1 个 fold，仅 kfold + easy
-bash scripts/run_all_ablations.sh all --max-folds 1 --cv kfold --task easy
-
-# 查看运行状态
-bash scripts/run_all_ablations.sh status
-```
-
-脚本特性：
-
-- GPU 自动检测与 round-robin 分配，也可通过 `--gpus "0 1"` 手动指定。
-- 每张 GPU 默认最多 2 个并行进程（`--max-parallel` 可调），超出自动排队等待。
-- 每个实验独立日志文件在 `outputs/ablation/logs/` 下。
-- `status` 命令实时显示每个 job 的完成/运行/失败状态。
-
-输出目录结构：
-
-```
-outputs/ablation/
-├── full/kfold_easy/        # 完整模型, kfold, easy
-├── full/loso_hard/         # 完整模型, loso, hard
-├── no_gamma/kfold_easy/    # 去掉 Gamma 分布, kfold, easy
-├── no_gamma/loso_hard/
-├── no_grl/...              # 去掉 GRL
-├── lstm/...                # LSTM 替换
-├── logs/                   # 所有实验的日志
-│   ├── full_kfold_easy.log
-│   ├── no_gamma_loso_hard.log
-│   └── ...
-└── ...
-```
-
-### CLI 消融参数
-
-`run_loso.py` 和 `run_group_kfold.py` 均支持 `--ablation` 参数，可以直接在命令行覆盖消融配置，无需修改 YAML：
-
-```bash
-# 去掉 GRL 的 LOSO
-python scripts/run_loso.py \
-  --task-mode easy \
-  --ablation enable_grl=false \
-  --exp-name ablation_no_grl
-
-# 去掉 Gamma + 去掉 Soft-DTW 的 KFold
-python scripts/run_group_kfold.py \
-  --task-mode hard \
-  --ablation enable_gamma=false enable_soft_dtw=false \
-  --exp-name ablation_noGamma_noSDTW \
-  --output-dir ./outputs/ablation/noGamma_noSDTW
-
-# LSTM 替换
-python scripts/run_loso.py \
-  --task-mode easy \
-  --ablation temporal_encoder=lstm \
-  --exp-name ablation_lstm
-
-# Gaussian 分布替换
-python scripts/run_loso.py --task-mode easy --ablation reference_distribution=gaussian --exp-name ablation_gaussian
-
-# KDE 分布替换
-python scripts/run_loso.py --task-mode easy --ablation reference_distribution=kde --exp-name ablation_kde
-
-# w/o Group Prior（LOSO 下仅用当前被试前 10% 数据拟合参考分布）
-python scripts/run_loso.py --task-mode easy --ablation enable_group_prior=false --exp-name ablation_no_group_prior
-
-# w/o Group Prior + 自定义比例（前 20%）
-python scripts/run_loso.py --task-mode easy --ablation enable_group_prior=false group_prior_fraction=0.2 --exp-name ablation_no_group_prior_20pct
-
-# LogNormal 分布替换
-python scripts/run_loso.py --task-mode easy --ablation reference_distribution=lognormal --exp-name ablation_lognormal
-
-# Weibull 分布替换
-nohup python scripts/run_loso.py --task-mode easy --ablation reference_distribution=weibull --exp-name ablation_weibull > result_loso_easy_weibull_0722.out &
-
-# Rayleigh 分布替换
-nohup python scripts/run_loso.py --task-mode easy --ablation reference_distribution=rayleigh --exp-name ablation_rayleigh > result_loso_easy_rayleigh_0722.out &
-
-
-CUDA_VISIBLE_DEVICES=6 nohup python scripts/run_loso.py --task-mode hard > result_loso_hard_1024_512_0710.out &
-```
-
-也支持 `--exp-name` 和 `--output-dir` 覆盖实验名称和输出路径。
-
-手动 `nohup` 单个实验:
-
-```bash
-CUDA_VISIBLE_DEVICES=0 nohup python scripts/run_loso.py \
-  --config configs/default.yaml \
-  --task-mode easy \
-  --ablation enable_grl=false \
-  --exp-name ablation_no_grl \
-  --output-dir ./outputs/ablation/no_grl/loso_easy \
-  > logs/no_grl_loso_easy.log 2>&1 &
-```
-
-
-
-```
-CUDA_VISIBLE_DEVICES=0 nohup python scripts/run_loso.py   --config configs/default.yaml   --task-mode easy   --ablation enable_grl=false   --exp-name ablation_no_grl > result_no_grl_loso_easy.log & 
-
-
-
-CUDA_VISIBLE_DEVICES=0 nohup python scripts/run_loso.py   --config configs/default.yaml   --task-mode hard   --ablation enable_grl=false   --exp-name ablation_no_grl > result_no_grl_loso_hard_0724.log & 
-
-nohup python scripts/run_loso.py   --config configs/default.yaml   --task-mode easy   --ablation enable_gamma=false   --exp-name ablation_no_gamma   --output-dir ./outputs/ablation/no_gamma/loso_easy   > no_gamma_loso_easy.log & 
-
-CUDA_VISIBLE_DEVICES=3 nohup python scripts/run_loso.py   --config configs/default.yaml   --task-mode easy   --ablation enable_gamma=false   --exp-name ablation_no_gamma   --output-dir ./outputs/ablation/no_gamma/loso_easy  > no_gamma_loso_easy.log &
-```
-
-
-```
-# 训练 w/o GRL reversal 消融
-CUDA_VISIBLE_DEVICES=1 nohup python scripts/run_loso.py --ablation enable_grl_reversal=false --exp-name ablation_no_grl_reversal --task-mode easy > result_no_grl_reversal_loso_easy_0726.out &
-
-# 或用预设
-python scripts/run_ablation.py --preset no_grl_reversal
-
-# 训练完成后，运行探针分析
-python scripts/probe_identity_tsne.py \
-    --checkpoints full=outputs/full/fold0/best.pt \
-                  no_grl_reversal=outputs/ablation_no_grl_reversal/fold0/best.pt \
-                  no_idah=outputs/ablation_no_grl/fold0/best.pt \
-    --task-mode hard
-```
-
-## 数据划分：验证集与测试集
-
-在 `configs/default.yaml` 的 `split` 段配置：
-
-```yaml
-split:
-  test_subjects: ["19", "20"]   # hold-out 测试被试；[] 表示不设独立测试集
-  explicit_folds: [["01","05","14","19"], ["02","06","10","15"], ...]  # 显式 fold 划分
-```
-
-- **`test_subjects`**：训练时整体 hold-out，不进入任何 fold 的 train/val。训练结束后用 `evaluate.py --run-dir` 做最终评估。留空 `[]` 则不设独立测试集。
-- **`explicit_folds`**：形如 `[["01","02"], ...]`，每个子列表是该 fold 的 val 被试。设为 `null` 时按 LOSO/GroupKFold 自动生成。
-
-## 最佳轮选择与早停
-
-训练按 `training.result_selection` 从所有 epoch 中选出最佳一轮写入 `final_metrics.csv`，而非使用最后一个 epoch：
-
-```yaml
-training:
-  result_selection:
-    monitor: "val_f1"
-    mode: "max"
-    min_delta: 0.0
-  early_stopping:
-    enabled: true
-    monitor: "val_f1"
-    mode: "max"
-    patience: 1000      # 等效于不提前停止，跑完全部 epoch 后选最佳轮
-    min_delta: 1.0e-4
-```
-
-`best.pt` 也按 `result_selection` 保存，保证模型权重和最终 CSV 对应同一轮。
-
-## CSV 输出
-
-每个 fold：
-
-```
-outputs/<fold>_<task_mode>/history.csv         # 逐 epoch 训练记录
-outputs/<fold>_<task_mode>/final_metrics.csv   # 最佳轮指标
-outputs/<fold>_<task_mode>/best.pt             # 最佳轮 checkpoint
-```
-
-汇总（末尾含 `mean`/`std` 行）：
-
-```
-loso_metrics_<task_mode>.csv
-group_kfold_metrics_<task_mode>.csv
-```
-
-### 指标字段
-
-基础指标：`auc`, `acc`, `f1`, `precision`, `recall`
-
-混淆矩阵：`cm_tn`, `cm_fp`, `cm_fn`, `cm_tp`
-
-训练记录中每个指标带 `train_`/`val_` 前缀，另含 `train_loss`, `val_loss`, `grl_lambda`, `adv_ce`, `subject_acc`。
-
-`final_metrics.csv` 额外包含：`best_epoch`, `selection_monitor`, `selection_mode`, `selection_value`。
-
-## 超参数记录
-
-每次训练在输出目录写 `hparams.json`，集中记录全部超参数，便于对比与消融溯源：
-
-```json
-{
-  "script": "run_loso.py",
-  "task_mode": "easy",
-  "seed": 42,
-  "exp_name": "ADFNet_Exp_loso",
-  "git_commit": "...",
-  "n_folds": 20,
-  "val_subjects_per_fold": [["01"], ["02"], ...],
-  "config": { ... }
-}
-```
-
-## 性能调优
-
-```yaml
-training:
-  batch_size: 128
-  num_workers: 16
-  pin_memory: true
-  persistent_workers: true
-
-distribution:
-  soft_dtw_reference_samples: 64  # 降到 32 可加速，但精度略降
-```
-
-Soft-DTW 是 O(n*m) 复杂度，`soft_dtw_reference_samples` 控制参考序列下采样长度。分布特征在每个 fold 开始前预计算并缓存，避免每个 batch 重复计算。
-
-## 测试
-
-```bash
-pytest                      # 运行全部测试
-pytest tests/test_ablation.py -v   # 仅运行消融测试
-```
-
-需要 `mamba-ssm` 的测试会自动跳过（`@pytest.mark.skipif`），在 Linux CUDA 服务器上运行即可覆盖。
-
-## 环境要求
-
-- Python >= 3.10
-- PyTorch >= 2.0
-- mamba-ssm（需 CUDA，Linux 环境）
-- scipy, scikit-learn, pandas, numpy, pyyaml, tqdm, matplotlib
-
-```bash
-pip install -r requirements.txt
-pip install mamba-ssm
-```
-
+---
 

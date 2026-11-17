@@ -39,7 +39,10 @@ from analysis import focus_operator as fo  # noqa: E402
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="T8 per-sample failure / boundary discovery")
     p.add_argument("--features-n20", type=str, default="outputs/focus30_n19/operator/operator_features_n20.csv")
-    p.add_argument("--per-subject-loso", type=str, default=None)
+    p.add_argument("--per-subject-loso", type=str, default=None,
+                   help="n=19 main-analysis per_subject_loso.csv (19-fold; 13 号 absent by design)")
+    p.add_argument("--per-subject-loso-n20", type=str, default=None,
+                   help="n=20 sensitivity per_subject_loso.csv (20-fold) used to fill 13 号's held-out LOSO for the appendix")
     p.add_argument("--manipulation-dir", type=str, default=None)
     p.add_argument("--output-dir", type=str, default="outputs/focus30_n19/boundary")
     p.add_argument("--loso-acc-threshold", type=float, default=0.60, help="below this = misclassified subject")
@@ -81,13 +84,30 @@ def main() -> None:
     feat = pd.read_csv(fpath, dtype={"subject_id": str})
     prof = per_subject_profile(feat)
 
-    # ---- merge LOSO per-subject accuracy (ablation) ----
-    if args.per_subject_loso and Path(args.per_subject_loso).exists():
-        pl = pd.read_csv(args.per_subject_loso, dtype={"subject_id": str})
-        pl = pl[pl["mode"] == "all"]
-        for subset, col in (("time", "loso_acc_time"), ("all", "loso_acc_all")):
-            part = pl[pl["subset"] == subset][["subject_id", "accuracy"]].rename(columns={"accuracy": col})
-            prof = prof.merge(part, on="subject_id", how="left")
+    # ---- merge LOSO per-subject accuracy: n19 main run first, n20 appendix fallback ----
+    # The n=19 ablation never holds 13 号 out (excluded from the main analysis), so its
+    # LOSO was NaN. The n=20 sensitivity ablation DOES hold 13 号 out as the 20th fold;
+    # we fill any subject missing from n19 from n20 and record the source, so the
+    # appendix can state "13 号 LOSO comes from the 20-fold sensitivity run".
+    loso_specs = (("time", "loso_acc_time"), ("all", "loso_acc_all"))
+    for _subset, col in loso_specs:
+        prof[col] = np.nan
+    loso_source: dict[str, str] = {}
+    for tag, path in (("n19", args.per_subject_loso), ("n20", args.per_subject_loso_n20)):
+        if not path or not Path(path).exists():
+            continue
+        pl = pd.read_csv(path, dtype={"subject_id": str})
+        if "mode" in pl.columns:
+            pl = pl[pl["mode"] == "all"]
+        for subset, col in loso_specs:
+            rowsub = pl[pl["subset"] == subset]
+            acc = dict(zip(rowsub["subject_id"], rowsub["accuracy"]))
+            for sid, val in acc.items():
+                mask = prof["subject_id"] == sid
+                if mask.any() and pd.notna(val) and pd.isna(prof.loc[mask, col].iloc[0]):
+                    prof.loc[mask, col] = val
+                    loso_source[sid] = tag
+    prof["loso_source"] = prof["subject_id"].map(loso_source).fillna("—")
 
     # ---- merge state-manipulation pass/fail ----
     if args.manipulation_dir:
@@ -159,8 +179,12 @@ def main() -> None:
         lines.append(f"- {cluster_info.get('note')}")
     lines += ["", "## 边界判读", "",
               "- 主效应（σ/IQR↑）在绝大多数被试成立；失效个案集中于状态操纵未过者（如 13 号）与个别 θ 反向者。",
-              "- 跨对象分类对个别被试仍会错分（见 per_subject_loso）；错分若集中于某画像（高基线 CV / 低 σ 增幅）即构成可证伪边界。",
-              "- 边界声明：算子在「健康成人、30fps RGB、标准几何校准、屏幕动态视觉搜索、同分布跨对象」内成立；"
+              "- 跨对象分类对个别被试仍会错分（见 per_subject_loso）；错分若集中于某画像（高基线 CV / 低 σ 增幅）即构成可证伪边界。"]
+    n20_filled = prof.loc[prof["loso_source"] == "n20", "subject_id"].tolist()
+    if n20_filled:
+        lines.append(f"- 附录被试 {n20_filled} 的跨对象 LOSO 来自 n=20 敏感性运行（20 折，该被试作为第 20 个 held-out 折）；"
+                     "主分析 19 人的 LOSO 来自 n=19 运行（19 折）。两者折数不同，附录单列、不与主分析混算，13 号 LOSO 不再为空。")
+    lines += ["- 边界声明：算子在「健康成人、30fps RGB、标准几何校准、屏幕动态视觉搜索、同分布跨对象」内成立；"
               "对状态操纵未过、θ 反向、或 LOSO 持续错分的个体不保证，须附录单列、不静默剔除。"]
     (out / "boundary_statement.md").write_text("\n".join(lines), encoding="utf-8")
 
@@ -170,6 +194,9 @@ def main() -> None:
                "theta_exception_subjects": prof.loc[prof.fail_theta_exception, "subject_id"].tolist(),
                "direction_fail_subjects": prof.loc[prof.fail_direction_sigma, "subject_id"].tolist(),
                "loso_misclassified_subjects": prof.loc[prof.fail_loso_misclassified, "subject_id"].tolist() if loso_col else [],
+               "loso_source_counts": prof["loso_source"].value_counts().to_dict(),
+               "appendix_loso_from_n20": prof.loc[prof["loso_source"] == "n20",
+                                                   ["subject_id", "loso_acc_time", "loso_acc_all"]].to_dict("records"),
                "cluster_info": cluster_info}
     (out / "boundary_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
