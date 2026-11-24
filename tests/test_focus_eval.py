@@ -127,3 +127,113 @@ def test_eval_subset_end_to_end():
     out = fe.eval_subset(feat, ["sigma"], "all", n_boot=200, seed=5)
     assert out and out["accuracy"] > 0.9
     assert "ci_low" in out and "confusion_counts" in out and out["n_subjects"] == 4
+
+
+# ── subject-level (macro) statistics: primary unit ──────────────────
+
+
+def _unequal_windows():
+    """Subject A: 100 windows all correct; subject B: 10 windows all wrong.
+
+    Pooled accuracy = 100/110 ~ 0.909 but the macro (per-subject) mean is 0.5:
+    the case where window-count weighting misleads the reviewer.
+    """
+    yt = np.array([0] * 50 + [1] * 50 + [0] * 5 + [1] * 5)
+    yp = np.array([0] * 50 + [1] * 50 + [1] * 5 + [0] * 5)
+    ys = np.array(["A"] * 100 + ["B"] * 10)
+    return yt, yp, ys
+
+
+def test_subject_level_metrics_macro_differs_from_pooled():
+    yt, yp, ys = _unequal_windows()
+    m = fe.subject_level_metrics(yt, yp, ys)
+    assert m["subject_macro_accuracy"] == pytest.approx(0.5)
+    assert m["subject_median_accuracy"] == pytest.approx(0.5)
+    assert m["n_subjects"] == 2
+    assert (yt == yp).mean() == pytest.approx(100 / 110)  # pooled stays available, differs
+    assert m["per_subject"]["A"]["accuracy"] == 1.0
+    assert m["per_subject"]["B"]["accuracy"] == 0.0
+
+
+def test_subject_level_metrics_auc_per_subject_and_pooled():
+    yt, yp, ys = _unequal_windows()
+    # scores perfectly rank true classes within each subject (y=1 -> higher score)
+    scores = yt.astype(float) + np.linspace(0, 0.1, yt.size)
+    m = fe.subject_level_metrics(yt, yp, ys, scores=scores)
+    assert m["subject_macro_auc"] == pytest.approx(1.0)
+    assert m["pooled_auc"] == pytest.approx(1.0)
+    assert m["n_auc_subjects"] == 2
+
+
+def test_subject_level_metrics_single_class_subject_excluded_from_auc():
+    yt = np.array([0, 0, 1, 1, 0, 0])
+    yp = np.array([0, 0, 1, 1, 0, 1])
+    ys = np.array(["A", "A", "A", "A", "B", "B"])  # B has only class 0
+    scores = yt.astype(float)
+    m = fe.subject_level_metrics(yt, yp, ys, scores=scores)
+    assert m["n_subjects"] == 2
+    assert m["n_auc_subjects"] == 1
+    assert m["subject_macro_auc"] == pytest.approx(1.0)  # A only
+    assert np.isnan(m["per_subject"]["B"]["auc"])
+    assert m["subject_macro_accuracy"] == pytest.approx((1.0 + 0.5) / 2)
+
+
+def test_subject_level_metrics_no_scores_gives_nan_auc():
+    yt, yp, ys = _unequal_windows()
+    m = fe.subject_level_metrics(yt, yp, ys)
+    assert np.isnan(m["subject_macro_auc"]) and np.isnan(m["pooled_auc"])
+    assert m["n_auc_subjects"] == 0
+
+
+def test_loso_predictions_with_scores():
+    X, y, s = _separated()
+    yt, yp, ys, scores = fe.loso_predictions(X, y, s, seed=1, with_scores=True)
+    assert scores.shape == yt.shape
+    from sklearn.metrics import roc_auc_score
+    assert roc_auc_score(yt, scores) > 0.9
+    # default call keeps the 3-tuple contract
+    assert len(fe.loso_predictions(X, y, s, seed=1)) == 3
+
+
+def test_macro_bootstrap_ci_resamples_subjects_not_windows():
+    # 7 perfect subjects + 1 chance subject: macro mean 0.875; the CI must
+    # reflect subject-level uncertainty (can drop well below the pooled value)
+    accs = np.array([1.0] * 7 + [0.0])
+    ci = fe.macro_bootstrap_ci(accs, n_boot=1000, seed=3)
+    assert ci["ci_low"] < 0.75 < ci["ci_high"] <= 1.0
+    assert ci["boot_mean"] == pytest.approx(0.875, abs=0.03)
+    assert ci["unit"] == "subject (macro bootstrap)"
+
+
+def test_macro_bootstrap_ci_degenerate_all_perfect():
+    ci = fe.macro_bootstrap_ci(np.ones(5), n_boot=200, seed=0)
+    assert ci["ci_low"] == ci["ci_high"] == 1.0
+
+
+def test_eval_subset_reports_subject_level_primary():
+    rng = np.random.default_rng(6)
+    rows = []
+    for i in range(4):
+        subj = f"{i:02d}"
+        for state, mu in (("alert", 10.0), ("fatigue", 40.0)):
+            for w in range(50):
+                rows.append({"subject_id": subj, "task_type": "easy", "state": state,
+                             "sigma": rng.normal(mu, 1.0), "iqr": rng.normal(mu, 1.0),
+                             "theta": rng.normal(mu, 1.0), "k": rng.normal(3, 0.5)})
+    feat = pd.DataFrame(rows)
+    out = fe.eval_subset(feat, ["sigma"], "all", n_boot=200, seed=6)
+    assert out["subject_macro_accuracy"] > 0.9
+    assert 0.0 <= out["subject_median_accuracy"] <= 1.0
+    assert out["subject_macro_auc"] > 0.9
+    assert out["macro_ci_low"] <= out["subject_macro_accuracy"] <= out["macro_ci_high"]
+    assert out["n_auc_subjects"] == 4
+
+
+def test_rebuild_time_features_nonoverlap_grid():
+    rng = np.random.default_rng(7)
+    store = {"01_easy_alert": rng.gamma(3.0, 8.0, 600)}
+    n_overlap = len(fe.rebuild_time_features(store, window=128, stride=64))
+    n_nonoverlap = len(fe.rebuild_time_features(store, window=128, stride=128))
+    # non-overlapping: floor((600-128)/128)+1 = 4 windows; half-stride gives 8
+    assert n_nonoverlap == 4
+    assert n_overlap == 8

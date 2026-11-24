@@ -63,14 +63,21 @@ if [ "$SKIP_CROSS" != "true" ] && [ -n "$GAIPAT_ROOT" ]; then
   # window-length sensitivity: full 256/128 grid (same window as the FatigueGuard main analysis)
   python scripts/focus30_cross_dataset.py --gaipat-root "$GAIPAT_ROOT" \
       --window-size 256 --stride 128 --output-dir "$OUT/cross_dataset_w256"
+  # non-overlapping window sensitivity (stride = window; supervisor 20261120)
+  python scripts/focus30_cross_dataset.py --gaipat-root "$GAIPAT_ROOT" \
+      --window-size 256 --stride 256 --output-dir "$OUT/cross_dataset_w256_nonoverlap"
+  python scripts/focus30_cross_dataset.py --gaipat-root "$GAIPAT_ROOT" \
+      --window-size 128 --stride 128 --output-dir "$OUT/cross_dataset_w128_nonoverlap"
 else
   echo "  [skip] cross-dataset (no GAIPAT_ROOT or SKIP_CROSS=true)"
 fi
 
-echo "=== [4b] evaluation rigor: GAIPAT protocol check + confusion matrix + CI + window sensitivity ==="
+echo "=== [4b] evaluation rigor: protocol check + subject-level macro stats + confusion + CI + window/non-overlap sensitivity ==="
 python scripts/focus30_eval_metrics.py --features "$FEAT" --include-subjects "$INC" \
     --gaipat-grid "128_64=$OUT/cross_dataset/gaipat_operator_features.csv" \
     --gaipat-grid "256_128=$OUT/cross_dataset_w256/gaipat_operator_features.csv" \
+    --gaipat-grid "256_256=$OUT/cross_dataset_w256_nonoverlap/gaipat_operator_features.csv" \
+    --gaipat-grid "128_128=$OUT/cross_dataset_w128_nonoverlap/gaipat_operator_features.csv" \
     --results-dir "$EXTRACT" --output-dir "$OUT/eval_metrics" || echo "  [warn] eval metrics failed"
 
 echo "=== [5] MMD metric comparison (deviation / GBF / facial control; FG + GAIPAT) ==="

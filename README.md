@@ -73,23 +73,23 @@ ADF_Research/
 │   ├── focus30_separability.py         # ★ 联合分离性（GBF vs 面部阴性对照置信椭圆；特征轴由代码内全局变量指定）
 │   ├── focus30_permutation.py          # 置换检验（方向已修正，T5）
 │   ├── focus30_boundary.py             # 边界发现·逐样本失效 (T8；--per-subject-loso-n20 回填 13 号 LOSO)
-│   ├── focus30_cross_dataset.py        # 跨数据集 GAIPAT (T10；主网格 256/128，128/64 敏感性)
+│   ├── focus30_cross_dataset.py        # 跨数据集 GAIPAT (T10；主网格 256/128，128/64 敏感性，256/256、128/128 非重叠敏感性；被试级宏平均为主 + ≥85% 合格线)
 │   ├── focus30_gaze_dynamics.py        # 眼动动态：速度/注视/切换 (T12)
 │   ├── focus30_timecourse.py           # 时间进程 (T13)
 │   ├── focus30_artifact_control.py     # 头动/眨眼伪迹控制 (T11)
 │   ├── focus30_closure_sensitivity.py  # ★ 逐窗无闭眼敏感性 (T11b/D4；EAR 对齐→睁眼帧 σ/IQR 四变体)
 │   ├── focus30_validframe_check.py     # ★ 有效帧核查 (D4；闭眼/睁眼分组 坐标有限/偏差分布，本地可跑)
 │   ├── focus30_validity.py             # ② 测量效度（--signals-dir 时追加逐帧 confidence 核查表）
-│   ├── focus30_eval_metrics.py         # ★ 评估严谨性 (D6-7；GAIPAT 协议核对+混淆矩阵+cluster bootstrap CI+窗长敏感性)
+│   ├── focus30_eval_metrics.py         # ★ 评估严谨性 (D6-7；GAIPAT 协议核对+混淆矩阵+被试级宏平均/macro CI+cluster bootstrap CI+窗长/非重叠窗敏感性+合格线判定)
 │   ├── focus30_main_figures.py         # ★ 4 张主图定稿（消融条形/置换分布/跨数据集对比；紧致椭圆复用 ⑭）
 │   ├── focus30_nongaze_control.py      # 非注视阴性对照（通道特异性；仅 facial_landmark_35）
 │   ├── focus30_identity_stats.py       # 身份混淆统计（LOSO/混合模型；可选读 DANN ID-Acc）
-│   └── focus30_operator_run_all.sh     # 一键运行器（含 n=20 敏感性、13号 LOSO、闭眼/有效帧核查、评估严谨性）
+│   └── focus30_operator_run_all.sh     # 一键运行器（含 n=20 敏感性、13号 LOSO、闭眼/有效帧核查、评估严谨性、GAIPAT 非重叠窗）
 ├── src/
 │   ├── analysis/
 │   │   ├── focus_operator.py           # ★ 算子唯一真源：v1.0 冻结契约（OPERATOR_CORE/SUPPORT/AUX/EXCLUDED）+ extract_operator() 确定性入口 + window_time_features() 原子估计器 + 特征组/窗口/频域/d_alert
 │   │   ├── focus_closure.py            # ★ 闭眼纯函数：EAR→occlusion 闭眼判定（corr 0.978 vs perclos_50）、±1 帧对齐、逐窗闭眼特征、有效帧核查（validity/deviation 两口径）
-│   │   ├── focus_eval.py               # ★ 评估严谨性纯函数：池化混淆矩阵、被试级 cluster bootstrap CI、窗网格特征重建（复用 extract_operator）
+│   │   ├── focus_eval.py               # ★ 评估严谨性纯函数：被试级宏平均/中位/AUC（主）+ macro bootstrap CI、池化混淆矩阵 + cluster bootstrap CI（辅）、窗网格特征重建（复用 extract_operator）
 │   │   ├── focus_compactness.py        # 紧致性纯函数（Fisher/轮廓/LOSO落簇/窗口级 vs 随机 + **被试级标签互换置换**）
 │   │   ├── focus_mmd.py                # ★ MMD 纯函数（intra/inter/separability）
 │   │   ├── focus_separability.py       # ★ 联合分离性纯函数（复用 stats_tests 椭圆/SR 数学）
@@ -110,7 +110,7 @@ ADF_Research/
 │   ├── focus_operator_spec.md          # 算子 v1.0 正式规范（1 页定义，已按 20261016 反馈冻结）
 │   ├── preregistration_revision.md     # 预注册修订与术语统一（疲劳→专注/H2 证伪/几何 vs 专注校准）
 │   └── reproducibility_checklist.md    # 可复现材料清单（含数据可用性声明模板、待补项）
-├── tests/                              # 活动测试：test_focus_{operator,freq,stats,mmd,separability,compactness,closure,eval} + features 等（116 passed）
+├── tests/                              # 活动测试：test_focus_{operator,freq,stats,mmd,separability,compactness,closure,eval} + test_loso_subject_level + features 等（132 passed）
 ├── outputs/                            # 结果产物（⓪ 抽取产物 + focus30_n19/ 各实验目录；完整对照见 §7；.gitignore 忽略）
 ├── supplementary/                      # ◇ 被证伪的频域机制材料（保留、不进主线；见 §8）
 ├── mock/                               # 开发用模拟数据生成器（本地无真数据时冒烟测试）
@@ -147,6 +147,7 @@ ADF_Research/
 2. z-score 标准化统计量、SVM 权重与类别质心**只在训练折内估计**，杜绝标签泄漏；
 3. 测试被试仅使用自身的标准几何校准，不使用任何专注标签、个体基线或再训练；
 4. 所有跨被试统计推断（p 值、置换检验、置信区间）一律以**被试**为分析单元，窗口仅作为算子的输出 / 描述单元，避免伪重复。
+5. **LOSO 主准确率的统计单元（导师 20261120）：被试级宏平均为主、池化窗级为辅。**主表报告每被试 LOSO 准确率的等权宏平均 / 中位数与宏平均 AUC（SVM 决策分数），回答"新被试的平均表现"；池化窗级准确率保留为辅助口径——窗重叠会使窗数多的被试权重偏大。主统计量配套 macro bootstrap 95% CI（均匀重采样被试准确率），池化口径配套被试级 cluster bootstrap CI。另以 stride=window 的**非重叠窗**网格做敏感性对照。合格线按被试级宏平均判定：GAIPAT time ≥85%；FatigueGuard time 较池化 83.7% 下降不超过 5pp（即 ≥78.7%）。
 
 ---
 
@@ -172,7 +173,7 @@ pip install -r requirements.txt
 | 采样率 fs | 30 Hz | 视频估计注视通道 |
 | 有效帧条件 | confidence ≥ 0.5 且坐标有限 | 无效帧不参与窗统计 |
 | 窗长 / 步长 | 256 / 128 | 主分析网格 |
-| 敏感性网格 | 128 / 64、512 / 256 | 窗长敏感性分析 |
+| 敏感性网格 | 128 / 64、512 / 256；非重叠 128 / 128、256 / 256、512 / 512 | 窗长敏感性 + 非重叠窗敏感性（stride=window） |
 | 算子输出 | σ, IQR, θ（+k 辅助） | 确定性特征映射 |
 | 评估器 | 线性 SVM，C = 1 | 非算子本体 |
 | 标准化 | z-score（训练折内估计） | 防止数据泄漏 |
@@ -266,25 +267,31 @@ pred = clf.predict(z)
 
 ### 表 1 · FatigueGuard 跨被试结果（n=19，LOSO，all 模式）
 
-| 特征 / 特征组 | LOSO 准确率 | 95% 置信区间 |
-|---|---|---|
-| 全部特征（all） | 85.7% | [82.5%, 88.8%] |
-| 算子输出 time（σ, IQR, θ, k） | 83.7% | [80.1%, 87.4%] |
-| σ（单特征） | 78.2% | [74.4%, 82.1%] |
-| IQR（单特征） | 69.0% | — |
-| θ（单特征） | 63.1% | — |
-| k（单特征） | 53.1% | [49.7%, 57.0%] |
-| 归一化谱形 norm_spectral | 56.8% | — |
-| d_alert_norm | 57.8% | — |
+> 统计单元：**被试级宏平均为主、池化窗级为辅**（见"训练 / 验证集拆分原则"第 5 条）。被试级数值为 20261120 服务器实测（`subj_macro_acc / subj_median_acc / subj_macro_auc` 列）；宏平均 95% CI（macro bootstrap）：all [82.5, 88.8]、time [80.1, 87.4]、σ [74.4, 82.1]。池化列为同 run 实测，保留作辅助口径。
+
+| 特征 / 特征组 | 被试级宏平均（主） | 被试级中位（主） | 宏平均 AUC（主） | 池化窗级（辅） | 池化 95% CI（辅） |
+|---|---|---|---|---|---|
+| 全部特征（all） | 85.7% | 88.1% | 0.947 | 85.7% | [82.5%, 88.8%] |
+| 算子输出 time（σ, IQR, θ, k） | 83.7%（合格线 ≥78.7%，达标） | 85.6% | 0.937 | 83.7% | [80.1%, 87.4%] |
+| σ（单特征） | 78.2% | 77.0% | 0.873 | 78.2% | [74.4%, 82.1%] |
+| IQR（单特征） | 69.0% | 68.7% | 0.780 | 69.0% | [64.7%, 73.3%] |
+| θ（单特征） | 63.1% | 63.3% | 0.696 | 63.1% | [58.8%, 67.9%] |
+| k（单特征） | 53.1% | 52.9% | 0.598 | 53.1% | [49.7%, 57.0%] |
+| 归一化谱形 norm_spectral | 56.8% | 55.0% | 0.592 | 56.8% | [53.2%, 60.3%] |
+| d_alert_norm | 57.9% | 58.3% | 0.614 | 57.8% | [54.4%, 61.1%] |
 
 ### 表 2 · GAIPAT 跨数据集结果（62 被试）
 
-| 窗口网格 | 特征 | LOSO 准确率 | 95% 置信区间 | 窗口数 |
-|---|---|---|---|---|
-| 256 / 128（主网格） | time | **94.7%** | [93.4%, 96.0%] | 721 |
-| 256 / 128 | σ | 94.9% | — | 721 |
-| 128 / 64（敏感性） | time | 84.3% | — | 2156 |
-| 128 / 64 | σ | 81.2% | — | 2156 |
+> 合格线（导师 20261120）：**time 被试级宏平均 ≥85% → 实测 92.6%，达标**（macro CI [88.6, 95.8]，下限亦 ≥85%）。原 94.7% 为池化窗级点估计（辅），保留对照。宏平均 AUC 按 46/62 名两类齐全被试计算。256/256 与 256/128 逐行一致：GAIPAT 试次约 256 帧、每试次约 1 窗，主网格事实上已非重叠。
+
+| 窗口网格 | 特征 | 被试级宏平均（主） | 被试级中位（主） | 宏平均 AUC（主） | 池化窗级（辅） | 池化 95% CI（辅） | 窗口数 |
+|---|---|---|---|---|---|---|---|
+| 256 / 128（主网格） | time | **92.6%**（合格线 ≥85%，达标） | 95.6% | 0.991 | **94.7%** | [93.4%, 96.0%] | 721 |
+| 256 / 128 | σ | 91.9% | 100.0% | 0.989 | 94.9% | [93.3%, 96.3%] | 721 |
+| 128 / 64（敏感性） | time | 83.5% | 84.5% | 0.920 | 84.3% | [82.3%, 86.1%] | 2156 |
+| 128 / 64 | σ | 79.9% | 82.1% | 0.878 | 81.2% | [79.2%, 83.2%] | 2156 |
+| 256 / 256（非重叠敏感性） | time | 92.6% | 95.6% | 0.991 | 94.7% | [93.4%, 96.0%] | 721 |
+| 128 / 128（非重叠敏感性） | time | 78.8% | 81.3% | 0.901 | 81.7% | [79.5%, 83.9%] | 1439 |
 
 ### 表 3 · 紧致性与稳定性汇总（FatigueGuard）
 
@@ -294,7 +301,7 @@ pred = clf.predict(z)
 | 被试级分离度 SR（all / easy / hard） | 3.70 / 3.04 / 4.32 |
 | 窗长敏感性 time LOSO（128-64 / 256-128 / 512-256） | 80.7% / 83.7% / 85.2% |
 
-> 置信区间均为被试级 cluster bootstrap 95% CI；近随机水平的特征（k、归一化谱形、d_alert_norm）不携带独立跨对象信息，已排除在算子核心之外。
+> 置信区间口径：主统计量（被试级宏平均）配 macro bootstrap 95% CI（均匀重采样被试准确率）；池化窗级（辅）配被试级 cluster bootstrap 95% CI。窗长敏感性含非重叠窗对照（stride=window，`eval_window_sensitivity.csv` 的 `overlap=False` 行）。近随机水平的特征（k、归一化谱形、d_alert_norm）不携带独立跨对象信息，已排除在算子核心之外。
 
 ---
 

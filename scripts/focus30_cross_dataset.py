@@ -23,8 +23,12 @@ Compactness carries both the window-level and the subject-level (label-swap)
 permutation p.
 
 Input  : --gaipat-root <GAIPAT_Data>
-Outputs: gaipat_operator_features.csv, gaipat_loso.csv, gaipat_compactness.csv,
-         cross_dataset_boundary.md, cross_dataset_summary.json
+Outputs: gaipat_operator_features.csv, gaipat_loso.csv, gaipat_per_subject_loso.csv,
+         gaipat_compactness.csv, cross_dataset_boundary.md, cross_dataset_summary.json
+
+Statistical unit (supervisor 20261120): subject-level macro mean/median accuracy
++ macro AUC are PRIMARY; pooled window accuracy is secondary. Pass line: GAIPAT
+time subject-macro accuracy >= 85%.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ sys.path.insert(0, str(_project_root))
 sys.path.insert(0, str(_project_root / "src"))
 
 from analysis import focus_compactness as fc  # noqa: E402
+from analysis import focus_eval as fe  # noqa: E402
 from analysis import focus_operator as fo  # noqa: E402
 from data.io import iter_jsonl  # noqa: E402
 
@@ -81,22 +86,35 @@ def discover_gaipat(root: Path) -> list[dict]:
 
 
 def loso_linear_svm(X, y, subjects, seed=42):
+    """LOSO linear SVM; primary unit = subject-level macro mean/median + macro AUC."""
     from sklearn.svm import SVC
     subjects = np.asarray(subjects)
-    yt, yp, fold = [], [], []
+    yt, yp, ys, sc, per_subject = [], [], [], [], {}
     for s in sorted(set(subjects.tolist())):
         te = subjects == s; tr = ~te
         if te.sum() == 0 or tr.sum() == 0 or len(set(y[tr])) < 2:
             continue
         mu, sd = X[tr].mean(0), X[tr].std(0); sd = np.where(sd < 1e-12, 1.0, sd)
         clf = SVC(kernel="linear", C=1.0, random_state=seed).fit((X[tr] - mu) / sd, y[tr])
-        pred = clf.predict((X[te] - mu) / sd)
-        yt.extend(y[te].tolist()); yp.extend(pred.tolist()); fold.append(float((pred == y[te]).mean()))
+        Xte_z = (X[te] - mu) / sd
+        pred = clf.predict(Xte_z)
+        yt.extend(y[te].tolist()); yp.extend(pred.tolist()); ys.extend([s] * int(te.sum()))
+        sc.extend(clf.decision_function(Xte_z).tolist())
+        per_subject[str(s)] = {"accuracy": float((pred == y[te]).mean()), "n_windows": int(te.sum())}
     yt, yp = np.asarray(yt), np.asarray(yp)
+    sm = fe.subject_level_metrics(yt, yp, np.asarray(ys), scores=np.asarray(sc))
+    for sj, v in sm["per_subject"].items():
+        per_subject[sj]["auc"] = v["auc"]
+    accs = [v["accuracy"] for v in per_subject.values()]
     return {"accuracy": float((yt == yp).mean()) if yt.size else float("nan"),
-            "n_windows": int(yt.size), "n_folds": len(fold),
-            "fold_acc_mean": float(np.mean(fold)) if fold else float("nan"),
-            "fold_acc_std": float(np.std(fold, ddof=1)) if len(fold) > 1 else float("nan")}
+            "n_windows": int(yt.size), "n_folds": len(per_subject),
+            "fold_acc_mean": float(np.mean(accs)) if accs else float("nan"),
+            "fold_acc_median": float(np.median(accs)) if accs else float("nan"),
+            "fold_acc_std": float(np.std(accs, ddof=1)) if len(accs) > 1 else float("nan"),
+            "subject_macro_auc": sm["subject_macro_auc"],
+            "n_auc_subjects": sm["n_auc_subjects"],
+            "pooled_auc": sm["pooled_auc"],
+            "per_subject": per_subject}
 
 
 def main() -> None:
@@ -159,40 +177,63 @@ def main() -> None:
         mu, sd = X.mean(0), X.std(0); sd = np.where(sd < 1e-12, 1.0, sd)
         Xz = (X - mu) / sd
         lo = loso_linear_svm(Xz, yy, ss, args.seed)
-        lo.update({"subset": name, "n_features": len(cols)})
+        lo.update({"subset": name, "n_features": len(cols),
+                   "subj_macro_acc": lo["fold_acc_mean"], "subj_median_acc": lo["fold_acc_median"],
+                   "subj_macro_auc": lo["subject_macro_auc"]})
         loso_rows.append(lo)
         cm = fc.compactness_summary(Xz, yy, ss, n_perm=args.n_perm, seed=args.seed)
         cm.update({"subset": name, "n_features": len(cols)})
         comp_rows.append(cm)
-        print(f"  [{name:>12s}] LOSO acc={lo['accuracy']*100:.1f}% (±{lo['fold_acc_std']*100:.1f}%, {lo['n_folds']} subj) "
+        print(f"  [{name:>12s}] subj-macro={lo['fold_acc_mean']*100:.1f}% "
+              f"(median {lo['fold_acc_median']*100:.1f}%, AUC {lo['subject_macro_auc']:.3f}) | "
+              f"pooled={lo['accuracy']*100:.1f}% ({lo['n_folds']} subj) "
               f"| fisher={cm['fisher_ratio']:.3f} silhouette={cm['silhouette_state']:.3f} "
               f"LOSO-centroid={cm.get('loso_centroid_accuracy', float('nan'))*100:.1f}% vs-random p={cm['fisher_p_vs_random']:.3f}")
 
-    pd.DataFrame(loso_rows).to_csv(out / "gaipat_loso.csv", index=False, float_format="%.6g")
+    per_subject_rows = [{"subset": r["subset"], "subject_id": sj, **v}
+                        for r in loso_rows for sj, v in r["per_subject"].items()]
+    pd.DataFrame([{k: v for k, v in r.items() if k != "per_subject"} for r in loso_rows]).to_csv(
+        out / "gaipat_loso.csv", index=False, float_format="%.6g")
+    if per_subject_rows:
+        pd.DataFrame(per_subject_rows).to_csv(out / "gaipat_per_subject_loso.csv", index=False, float_format="%.6g")
     pd.DataFrame([{k: v for k, v in c.items() if k != "loso_per_subject_accuracy"} for c in comp_rows]).to_csv(
         out / "gaipat_compactness.csv", index=False, float_format="%.6g")
 
-    time_acc = next((r["accuracy"] for r in loso_rows if r["subset"] == "time"), float("nan"))
+    time_row = next((r for r in loso_rows if r["subset"] == "time"), None)
+    time_acc = time_row["accuracy"] if time_row else float("nan")
+    time_macro = time_row["fold_acc_mean"] if time_row else float("nan")
+    pass_line = {"criterion": "GAIPAT time 被试级宏平均 >= 85%（导师合格线 20261120）",
+                 "subject_macro_accuracy": time_macro, "threshold": 0.85,
+                 "pass": bool(np.isfinite(time_macro) and time_macro >= 0.85)}
     lines = ["# 跨数据集验证边界声明（T10，GAIPAT）", "",
              f"数据：GAIPAT（{len(seqs)} 试次 / {len(subjects)} 被试；focused=高专注, distracted=低专注；deviation_cm）。",
-             f"算子：与 FatigueGuard 相同（configs/focus_operator.yaml），窗口 {args.window_size}/{args.stride}，fps={args.fps}，per_sample_norm={args.per_sample_norm}。", "",
+             f"算子：与 FatigueGuard 相同（configs/focus_operator.yaml），窗口 {args.window_size}/{args.stride}，fps={args.fps}，per_sample_norm={args.per_sample_norm}。",
+             "统计单元：**被试级宏平均为主**（每被试 LOSO 准确率等权，回答\"新被试的平均表现\"），池化窗级为辅（重叠窗使窗多被试权重偏大）。", "",
              "## 结果", ""]
     for r in loso_rows:
-        lines.append(f"- {r['subset']}: LOSO 跨对象分类 {r['accuracy']*100:.1f}%（随机 50%，{r['n_folds']} 被试）")
+        lines.append(f"- {r['subset']}: 被试级宏平均 {r['fold_acc_mean']*100:.1f}%（中位 {r['fold_acc_median']*100:.1f}%，"
+                     f"宏平均 AUC {r['subject_macro_auc']:.3f}，{r['n_auc_subjects']}/{r['n_folds']} 被试可算 AUC）；"
+                     f"池化窗级 {r['accuracy']*100:.1f}%（辅；随机 50%）")
     lines.append("- 单特征行覆盖表内全部可用特征（σ/IQR/θ/k、abs_ULF/LF/MF/TOTAL/NOISE、LF_frac/MF_frac、"
                  "d_alert_abs/norm），all_minus_* 为后向删除（去掉整组特征的代价）；与 FatigueGuard 消融 T3 "
                  "同口径对照阅读，属描述性归因，未做多重比较校正。")
     lines += ["", "## 边界与态度", "",
-              f"- 时域算子（σ/IQR/θ，与 fps 无关、FatigueGuard 消融中最强）跨数据集 LOSO = {time_acc*100:.1f}%。",
+              f"- 时域算子（σ/IQR/θ，与 fps 无关、FatigueGuard 消融中最强）跨数据集被试级宏平均 = {time_macro*100:.1f}%"
+              f"（池化窗级 {time_acc*100:.1f}%，辅）。",
+              f"- 导师合格线（20261120）：GAIPAT time 被试级宏平均 ≥85% → **{'达标' if pass_line['pass'] else '未达标'}**。",
               "- 约束：GAIPAT 试次短（频域分辨率粗）、fps 可能不同、构念为分心而非疲劳性低专注、单位 cm；频域/D_alert 迁移性需保守解读。",
               "- 导师态度：跨数据集不成立**不否定算子价值**，只收窄边界——即「算子在屏幕动态视觉搜索/疲劳性低专注上成立，在分心构念/短试次上边界更窄」。",
               "- 若时域 LOSO 显著高于随机 → 跨对象可区分性部分泛化；若接近随机 → 明确写为分布外失效，FatigueGuard 同分布结论不受影响。"]
     (out / "cross_dataset_boundary.md").write_text("\n".join(lines), encoding="utf-8")
 
     summary = {"config": vars(args), "n_trials": len(seqs), "n_subjects": len(subjects),
-               "n_windows": int(len(feat)), "loso": loso_rows,
+               "n_windows": int(len(feat)),
+               "statistical_unit": "被试级宏平均为主（subj_macro_acc/subj_median_acc/subj_macro_auc），池化窗级为辅（accuracy/pooled_auc）",
+               "loso": [{k: v for k, v in r.items() if k != "per_subject"} for r in loso_rows],
                "compactness": [{k: v for k, v in c.items() if k != "loso_per_subject_accuracy"} for c in comp_rows],
-               "time_domain_loso_accuracy": time_acc}
+               "time_domain_loso_accuracy": time_acc,
+               "time_domain_subject_macro_accuracy": time_macro,
+               "pass_line": pass_line}
     (out / "cross_dataset_summary.json").write_text(
         json.dumps(summary, indent=2, ensure_ascii=False, default=float), encoding="utf-8")
     print(f"\nOutputs written to: {out.resolve()}")

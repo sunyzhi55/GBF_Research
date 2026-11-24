@@ -15,7 +15,7 @@ ablation_on_params_w_s.pdf
 *.png
 bar.py
 radar.py
-outputs
+# outputs
 paper
 linear_probe
 scripts/linear_probe_identity.py
@@ -24,5 +24,7 @@ scripts/linear_probe_identity.py
 legacy/
 docs/
 
+
+*.docx
 
 result*
