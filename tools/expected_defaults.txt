@@ -1,0 +1,25 @@
+# Declared *default-value* changes checked by tools/verify_refactor.py (cli).
+#
+# Format:  module.py:--flag
+#
+# Every other default must keep its old literal value; defaults that were simply
+# rewired through analysis.paths are detected automatically (the tool evaluates
+# the P.out(...) expression and compares the RESULT with the old path, reporting
+# them as "rehomed").  The entries below are the ones where the default is not a
+# path rewiring, i.e. a deliberate behaviour change on the error path.
+#
+# ── P3 (outputs/ layout + stale-default repair) ─────────────────────────────
+# The old defaults pointed at directories that do not exist (or at server-local
+# absolutes), so a run without the flag silently wrote a parallel ghost tree or
+# crashed with a confusing message.  They are now None + an explicit SystemExit
+# telling the operator which flag to pass.  Same code path, clearer failure.
+extract.py:--data-root
+cross_dataset.py:--gaipat-root
+closure.py:--signals-dir
+validframe.py:--signals-dir
+identity_stats.py:--focus-dir
+
+# main_figures no longer takes a per-experiment subdir: --base is the outputs root
+# and the per-experiment subpaths come from analysis.paths (same three figures,
+# same inputs, same bytes).
+main_figures.py:--base

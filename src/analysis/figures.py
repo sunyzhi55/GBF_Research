@@ -27,22 +27,12 @@ from analysis.nature_style import (
     add_panel_label,
     save_fig,
 )
+from analysis.plotting import draw_ellipse  # noqa: E402
 
 
 def _draw_ellipse(ax, ell: dict, color: str, label: str | None = None, alpha_fill: float = 0.18) -> None:
-    e = patches.Ellipse(
-        xy=(ell["mu"][0], ell["mu"][1]),
-        width=ell["width"],
-        height=ell["height"],
-        angle=ell["angle"],
-        facecolor=color,
-        edgecolor=color,
-        alpha=alpha_fill,
-        linewidth=1.1,
-        label=label,
-    )
-    ax.add_patch(e)
-    ax.plot(ell["mu"][0], ell["mu"][1], marker="o", color=color, markersize=4, zorder=5)
+    """95 % data ellipse — delegates to ``plotting.draw_ellipse`` (single source)."""
+    draw_ellipse(ax, ell, color, label=label, alpha_fill=alpha_fill)
 
 
 def checkpoint_histogram(

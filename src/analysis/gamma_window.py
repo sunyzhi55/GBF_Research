@@ -163,10 +163,19 @@ def extract_sequence_windows(
     local_mean_size: int = 16,
     per_sample_norm: bool = False,
     eps: float = DEFAULT_EPS,
+    deviation_field: str | None = None,
+    stats: dict | None = None,
 ) -> tuple[list[WindowGammaRecord], np.ndarray]:
     """Extract Gamma-parameter records for one FatigueGuard JSONL sequence;
-    also return the raw drift channel for later histogram plotting."""
-    chan = compute_gbf_features(records, seq.task_type, local_mean_size, per_sample_norm)
+    also return the raw drift channel for later histogram plotting.
+
+    ``deviation_field`` / ``stats`` are forwarded to ``compute_gbf_features``
+    for the before-calibrate sensitivity (missing-field frames skipped+counted).
+    """
+    chan = compute_gbf_features(records, seq.task_type, local_mean_size, per_sample_norm,
+                                deviation_field=deviation_field, stats=stats)
+    if chan.shape[0] == 0:
+        return [], np.empty(0, dtype=np.float64)
     drift = np.asarray(chan[:, 0], dtype=np.float64)
     state = sequence_state(seq)
     out = fit_windows_for_drift(

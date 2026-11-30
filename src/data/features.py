@@ -36,6 +36,8 @@ def compute_gbf_features(
     task_type: str,
     local_mean_size: int = 16,
     per_sample_norm: bool = False,
+    deviation_field: str | None = None,
+    stats: dict | None = None,
 ) -> np.ndarray:
     """Per-frame GBF source-signal channels from one JSONL sequence.
 
@@ -45,9 +47,22 @@ def compute_gbf_features(
 
     Preference order: the precomputed ``deviation_px_after_calibrate`` field,
     else the nearest-target distance from the calibrated gaze point.
+
+    ``deviation_field`` overrides the source field (e.g.
+    ``deviation_px_before_calibrate`` for the TF-asymmetry sensitivity). When
+    set, frames missing the field are SKIPPED and counted in
+    ``stats["missing_deviation_frames"]`` — never silently fallen back to the
+    after-calibrate field, which would contaminate the sensitivity.
     """
     distances: list[float] = []
     for record in records:
+        if deviation_field is not None:
+            try:
+                distances.append(float(record.get(deviation_field)))
+            except (TypeError, ValueError):
+                if stats is not None:
+                    stats["missing_deviation_frames"] = stats.get("missing_deviation_frames", 0) + 1
+            continue
         deviation = record.get("deviation_px_after_calibrate")
         if deviation is not None:
             try:
@@ -65,6 +80,8 @@ def compute_gbf_features(
         target = record.get("target_centers_xy_px") if task_type == "hard" else record.get("target_xy_px")
         distances.append(nearest_target_distance(gaze_xy, target))
 
+    if not distances:
+        return np.zeros((0, 3), dtype=np.float32)
     drift = np.asarray(distances, dtype=np.float32)
     if per_sample_norm:
         lo, hi = float(drift.min()), float(drift.max())

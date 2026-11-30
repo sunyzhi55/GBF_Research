@@ -1,0 +1,65 @@
+{
+  "moves": {
+    "experiment_report.md": "reports/experiment_report.md",
+    "result_20261127.out": "reports/run_20261127.log",
+    "core_experiment/extraction": "extraction/main",
+    "core_experiment/extraction_before_calibrate": "extraction/before_calibrate",
+    "focus30_n19/operator": "operator",
+    "focus30_n19/state_manipulation": "gate/state_manipulation",
+    "focus30_n19/validity": "validity/full",
+    "focus30_n19/validframe_check": "validity/local",
+    "focus30_n19/ablation": "claims/ablation/main",
+    "focus30_n19/compactness": "claims/compactness/main",
+    "focus30_n19/permutation": "claims/permutation/main",
+    "focus30_n19/separability": "claims/separability",
+    "focus30_n19/mmd": "claims/mmd",
+    "focus30_n19/cross_dataset": "claims/cross_dataset/w128_s64",
+    "focus30_n19/cross_dataset_w256": "claims/cross_dataset/w256_s128",
+    "focus30_n19/cross_dataset_w256_nonoverlap": "claims/cross_dataset/w256_s256",
+    "focus30_n19/cross_dataset_w128_nonoverlap": "claims/cross_dataset/w128_s128",
+    "focus30_n19/eval_metrics": "rigor/eval_metrics",
+    "focus30_n19/nongaze": "controls/nongaze",
+    "focus30_n19/channel_comparison": "controls/channel_comparison",
+    "focus30_n19/closure_sensitivity": "controls/closure_sensitivity",
+    "focus30_n19/artifact_control": "controls/artifact_control",
+    "focus30_n19/boundary": "boundary/profile",
+    "focus30_n19/timecourse": "boundary/timecourse",
+    "focus30_n19/dynamics": "boundary/dynamics",
+    "focus30_n19/identity": "boundary/identity/stats",
+    "focus30_n19/identity_probe": "boundary/identity/probe",
+    "focus30_n19/operator_before": "sensitivity/tf_calibration/operator",
+    "focus30_n19/ablation_before": "sensitivity/tf_calibration/ablation",
+    "focus30_n19/tf_asymmetry": "sensitivity/tf_calibration/tf_asymmetry",
+    "focus30_n19/figures": "figures/main",
+    "focus30_n19/ablation_n20": "sensitivity/n20/ablation",
+    "focus30_n19/compactness_n20": "sensitivity/n20/compactness",
+    "focus30_n19/permutation_n20": "sensitivity/n20/permutation"
+  },
+  "deleted": [
+    {
+      "deleted": "claims/cross_dataset/w256_s256/gaipat_operator_features.csv",
+      "identical_to": "claims/cross_dataset/w256_s128/gaipat_operator_features.csv",
+      "reason": "GAIPAT trials are ~256 frames, so the 256/256 grid yields the same 721 windows"
+    },
+    {
+      "deleted": "claims/cross_dataset/w256_s256/gaipat_loso.csv",
+      "identical_to": "claims/cross_dataset/w256_s128/gaipat_loso.csv",
+      "reason": "same windows -> same LOSO table"
+    },
+    {
+      "deleted": "claims/cross_dataset/w256_s256/gaipat_per_subject_loso.csv",
+      "identical_to": "claims/cross_dataset/w256_s128/gaipat_per_subject_loso.csv",
+      "reason": "same windows -> same per-subject table"
+    },
+    {
+      "deleted": "claims/cross_dataset/w256_s256/gaipat_compactness.csv",
+      "identical_to": "claims/cross_dataset/w256_s128/gaipat_compactness.csv",
+      "reason": "same windows -> same compactness table"
+    },
+    {
+      "deleted": "extraction/before_calibrate/facial_pca_window_features.csv",
+      "identical_to": "extraction/main/facial_pca_window_features.csv",
+      "reason": "facial appearance does not depend on the deviation field, so the two runs are identical"
+    }
+  ]
+}

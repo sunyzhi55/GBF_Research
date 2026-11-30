@@ -62,6 +62,83 @@ def loso_predictions(X: np.ndarray, y: np.ndarray, subjects: np.ndarray, seed: i
     return np.asarray(yt), np.asarray(yp), np.asarray(ys)
 
 
+def loso_fold_stats(X: np.ndarray, y: np.ndarray, subjects: np.ndarray, seed: int = 42,
+                    state_split: bool = False) -> dict:
+    """LOSO linear SVM -> per-fold table statistics (the single implementation).
+
+    This is the classifier that produced the paper's discriminability numbers, and
+    it used to exist as three near-identical copies (FatigueGuard ablation, GAIPAT
+    cross-dataset, gaze-dynamics increment). Keeping one copy removes the drift
+    risk while the returned per-subject records keep each caller's schema:
+
+    Parameters
+    ----------
+    state_split : bool
+        When True the per-subject records carry ``acc_high`` / ``acc_low`` (the
+        FatigueGuard ablation and boundary tables report them); the GAIPAT table
+        passes False and therefore has exactly the old column set.
+
+    Returns
+    -------
+    dict with ``accuracy`` (pooled), ``n_windows``, ``n_folds``,
+    ``fold_acc_mean`` / ``fold_acc_median`` / ``fold_acc_std`` (subject-level
+    macro view), ``subject_macro_auc``, ``n_auc_subjects``, ``pooled_auc`` and
+    ``per_subject`` (accuracy / n_windows [/ acc_high / acc_low] / auc).
+    """
+    from sklearn.svm import SVC
+
+    subjects = np.asarray(subjects)
+    uniq = sorted(set(subjects.tolist()))
+    per_subject: dict[str, dict] = {}
+    yt_all, yp_all, subj_all, sc_all = [], [], [], []
+    for s in uniq:
+        te = subjects == s
+        tr = ~te
+        if te.sum() == 0 or tr.sum() == 0 or len(set(y[tr])) < 2:
+            continue
+        Xtr, Xte = X[tr], X[te]
+        mu, sd = Xtr.mean(0), Xtr.std(0)
+        sd = np.where(sd < 1e-12, 1.0, sd)
+        clf = SVC(kernel="linear", C=1.0, random_state=seed)
+        clf.fit((Xtr - mu) / sd, y[tr])
+        Xte_z = (Xte - mu) / sd
+        pred = clf.predict(Xte_z)
+        acc = float((pred == y[te]).mean())
+        # per-state correctness (balanced view; classes may be imbalanced per subject)
+        hi = y[te] == 0
+        lo = y[te] == 1
+        record = {"accuracy": acc, "n_windows": int(te.sum())}
+        if state_split:
+            record["acc_high"] = float((pred[hi] == 0).mean()) if hi.any() else float("nan")
+            record["acc_low"] = float((pred[lo] == 1).mean()) if lo.any() else float("nan")
+        per_subject[str(s)] = record
+        yt_all.extend(y[te].tolist()); yp_all.extend(pred.tolist()); subj_all.extend([s] * int(te.sum()))
+        sc_all.extend(clf.decision_function(Xte_z).tolist())
+    yt, yp = np.asarray(yt_all), np.asarray(yp_all)
+    sm = subject_level_metrics(yt, yp, np.asarray(subj_all), scores=np.asarray(sc_all))
+    for sj, v in sm["per_subject"].items():
+        per_subject[sj]["auc"] = v["auc"]
+    accs = [v["accuracy"] for v in per_subject.values()]
+    return {
+        "accuracy": float((yt == yp).mean()) if yt.size else float("nan"),
+        "n_windows": int(yt.size), "n_folds": len(per_subject),
+        "fold_acc_mean": float(np.mean(accs)) if accs else float("nan"),
+        "fold_acc_median": float(np.median(accs)) if accs else float("nan"),
+        "fold_acc_std": float(np.std(accs, ddof=1)) if len(accs) > 1 else float("nan"),
+        "subject_macro_auc": sm["subject_macro_auc"],
+        "n_auc_subjects": sm["n_auc_subjects"],
+        "pooled_auc": sm["pooled_auc"],
+        "per_subject": per_subject,
+    }
+
+
+def loso_pooled_accuracy(X: np.ndarray, y: np.ndarray, subjects: np.ndarray,
+                         seed: int = 42) -> float:
+    """Pooled window-level LOSO accuracy only (gaze-dynamics increment check)."""
+    yt, yp, _ys = loso_predictions(X, y, subjects, seed=seed)
+    return float((yt == yp).mean()) if yt.size else float("nan")
+
+
 def subject_level_metrics(y_true: np.ndarray, y_pred: np.ndarray, subjects: np.ndarray,
                           scores: np.ndarray | None = None) -> dict:
     """PRIMARY unit: per-subject LOSO accuracy/AUC, macro-averaged over subjects.

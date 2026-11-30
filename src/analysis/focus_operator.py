@@ -38,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from analysis import focus_freq as ff
+from analysis.subjects import load_included_list  # noqa: E402
 
 DEFAULT_BANDS = {"ULF": (0.0, 0.1), "LF": (0.1, 0.5), "MF": (0.5, 2.0),
                  "TOTAL": (0.1, 2.0), "NOISE": (2.0, 15.0)}
@@ -236,18 +237,12 @@ def load_subject_inclusion(csv_path: str | Path) -> list[str] | None:
 
     Returns None if the file is absent (caller then uses the full sample).
     Accepts an 'id' or 'subject_id' column and an optional 'included_in_main'
-    boolean filter; ids are zero-padded to width 2.
+    boolean filter; ids are zero-padded to width 2.  The parsing itself lives in
+    ``analysis.subjects`` so the gate has one definition across the pipeline.
     """
-    path = Path(csv_path)
-    if not path.exists():
-        return None
-    df = pd.read_csv(path, dtype=str)
-    col = "id" if "id" in df.columns else ("subject_id" if "subject_id" in df.columns else df.columns[0])
-    ids = df[col].astype(str).str.zfill(2)
-    if "included_in_main" in df.columns:
-        keep = df["included_in_main"].astype(str).str.lower().isin(["true", "1", "yes"])
-        ids = ids[keep]
-    return sorted(set(ids.tolist()))
+    from analysis.subjects import load_included_list
+
+    return load_included_list(csv_path)
 
 
 # ──────────────────────────────────────────────────────────────────────

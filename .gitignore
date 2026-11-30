@@ -1,4 +1,4 @@
-.vscode
+﻿.vscode
 网络架构流程.pdf
 TF-GAM Task-Completion-Driven Adaptive Modeling for Robust Cross-Subject Fatigue Detection.pdf
 print_jsonl.py
@@ -8,11 +8,12 @@ ablation_line_only.pdf
 ablation_study.pdf
 lineChart.py
 temp_analysis.md
-# __pycache__
+__pycache__/
 ablation_per_subject_acc.pdf
 ablation_on_params_w_s.pdf
 # *.pdf
 *.png
+!docs/figures/*.png
 bar.py
 radar.py
 # outputs
@@ -24,7 +25,13 @@ scripts/linear_probe_identity.py
 legacy/
 docs/
 
+# *.docx
 
-*.docx
+# result*
 
-result*
+# outputs/: products stay untracked, the map and the integrity anchors do not
+
+# pre-refactor result snapshot kept for A/B comparison (never tracked)
+outputs_old/
+
+outputs/

@@ -14,11 +14,10 @@ import pytest
 _project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_project_root))
 sys.path.insert(0, str(_project_root / "src"))
-sys.path.insert(0, str(_project_root / "scripts"))
 
-import focus30_feature_ablation as fa  # noqa: E402
-import focus30_cross_dataset as cd  # noqa: E402
-import focus30_eval_metrics as em  # noqa: E402
+from analysis.experiments import ablation as fa  # noqa: E402
+from analysis.experiments import cross_dataset as cd  # noqa: E402
+from analysis.experiments import eval_metrics as em  # noqa: E402
 import pandas as pd  # noqa: E402
 
 

@@ -1,0 +1,81 @@
+# Declared, reviewed differences allowed by tools/verify_refactor.py
+#
+# Format:  module.py:symbol      (symbol = top-level function / class / constant)
+#          path/to/file.py:symbol (library modules, compared at the same path)
+#          *:symbol              (any module)
+# Every entry is a change a human has read and accepted; anything not listed here
+# must keep a byte-identical AST, which is how "functionality did not change" is
+# enforced without running the pipeline.  Added functions are reported as notes,
+# not failures (a new name cannot alter an old result).
+#
+# ── P2a (commit: scripts -> src/analysis/experiments, mechanical) ────────────
+# The sys.path bootstrap moved to scripts/gbf.py, so the preamble constant is gone
+# from every experiment module. No behaviour: it only added the repo root + src.
+*:_project_root
+
+# User-facing "run X first" hints and usage examples were retargeted from old
+# script names to `python scripts/gbf.py <command>`. Same control flow, same
+# exception type; only the message text differs.
+ablation.py:main
+compactness.py:main
+permutation.py:main
+profile.py:main
+separability.py:main
+identity_stats.py:main
+
+# ── P2b (commit: dedupe) ────────────────────────────────────────────────────
+# z-score: five copies -> analysis/normalize.zscore.  Arithmetic identical
+# (mean/std over axis 0, sd<1e-12 -> 1.0); the two LOSO/k-fold call sites now pass
+# ref=<training fold>, which is the same sample the statistics were computed from.
+compactness.py:standardize
+mmd.py:standardize
+src/analysis/channel_metrics.py:standardize
+nongaze.py:main
+identity_probe.py:kfold_id_predictions
+
+# LOSO linear SVM: three copies -> focus_eval.loso_fold_stats (the body of the
+# FatigueGuard copy, moved verbatim; state_split=True/False keeps each output's
+# column set).  dynamics keeps only the pooled accuracy -> loso_pooled_accuracy.
+ablation.py:loso_linear_svm
+cross_dataset.py:loso_linear_svm
+dynamics.py:loso_acc
+
+# Confidence ellipse: two copies (separability + figures) -> plotting.draw_ellipse
+# with the same patch arguments (alpha 0.18, lw 1.1, marker o/4, zorder 5).
+separability.py:_draw_ellipse
+src/analysis/figures.py:_draw_ellipse
+
+# included_subjects.csv: three copies -> subjects.load_included with explicit
+# flags (condition="all" for the two _keep_set callers, true/1/yes for the
+# public focus_operator helper).
+channel_comparison.py:_keep_set
+tf_asymmetry.py:_keep_set
+src/analysis/focus_operator.py:load_subject_inclusion
+
+# ── P3 (outputs/ layout) ────────────────────────────────────────────────────
+# parse_args() bodies changed ONLY in their default= expressions (now produced by
+# analysis.paths); the flag names, actions, nargs and types are still pinned by the
+# `cli` check, and every non-path default change is declared in
+# tools/expected_defaults.txt.  Gate guards were added to main() for the two
+# scripts whose input directory used to have a bogus default.
+*:parse_args
+closure.py:main
+validframe.py:main
+
+# Explicit input guards (the old defaults were broken server-local paths) and the
+# removal of the dead FG_GRIDS constant in eval_metrics, plus main_figures reading
+# its three inputs through analysis.paths instead of hard-coded subdirectories.
+extract.py:main
+cross_dataset.py:main
+eval_metrics.py:FG_GRIDS
+main_figures.py:fig_ablation
+main_figures.py:fig_permutation
+main_figures.py:fig_cross_dataset
+
+# ── P4 (polish) ─────────────────────────────────────────────────────────────
+# timecourse now imports the shared colour constants instead of re-typing the
+# hex literals (same values, so the trajectory figure is unchanged); the fig4
+# title derives its percentage from the CSV instead of hard-coding 94.7%, and the
+# commented-out 128/64 series was removed from the plotted list.
+timecourse.py:main
+main_figures.py:fig_cross_dataset
